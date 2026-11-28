@@ -139,8 +139,13 @@ func (r *customAgentRepository) ListNamesBySandboxConfigID(
 	return names, err
 }
 
-func (r *customAgentRepository) AgentUsage(ctx context.Context, tenantID uint64, ids []string, start, end time.Time) ([]types.AgentUsageRow, error) {
+func (r *customAgentRepository) AgentUsage(
+	ctx context.Context, tenantID uint64, ids []string, start, end time.Time,
+) ([]types.AgentUsageRow, error) {
 	var rows []types.AgentUsageRow
+	userSources := []string{
+		types.AuthSourceWeb, types.AuthSourceIM, types.AuthSourceAPIDirectHeader, types.AuthSourceAPISignedToken,
+	}
 	err := r.db.WithContext(ctx).Raw(`
         SELECT m.agent_id, COALESCE(NULLIF(m.agent_tenant_id, 0), s.tenant_id) AS agent_tenant_id,
                COUNT(*) AS answers, COUNT(DISTINCT s.id) AS sessions,
@@ -151,7 +156,7 @@ func (r *customAgentRepository) AgentUsage(ctx context.Context, tenantID uint64,
           AND m.created_at >= ? AND m.created_at < ?
           AND (COALESCE(s.parent_session_id, '') = '' OR m.created_at >= s.created_at)
         GROUP BY m.agent_id, COALESCE(NULLIF(m.agent_tenant_id, 0), s.tenant_id)`,
-		[]string{types.AuthSourceWeb, types.AuthSourceIM, types.AuthSourceAPIDirectHeader, types.AuthSourceAPISignedToken},
+		userSources,
 		tenantID, ids, true, start, end).Scan(&rows).Error
 	return rows, err
 }
