@@ -178,7 +178,7 @@ func TestRegisterCognitivePathsRequiresKnowledgeScope(t *testing.T) {
 			cfg.SearchTargets = nil
 		}
 		registry := tools.NewToolRegistry()
-		require.NoError(t, svc.registerTools(t.Context(), registry, cfg, nil, nil, "s"))
+		require.NoError(t, svc.registerTools(t.Context(), registry, cfg, nil, nil, "s", nil))
 		if scoped {
 			require.Contains(t, registry.ListTools(), tools.ToolQueryCognitivePaths)
 		} else {
