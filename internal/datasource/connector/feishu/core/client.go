@@ -474,7 +474,7 @@ func (c *Client) ListWikiSpaces(ctx context.Context) ([]WikiSpace, error) {
 // ListWikiNodes returns all nodes (documents) under a wiki space.
 // If parentNodeToken is empty, returns top-level nodes.
 func (c *Client) ListWikiNodes(ctx context.Context, spaceID string, parentNodeToken string) ([]WikiNode, error) {
-	return listPages(ctx, []string{"wiki", spaceID, parentNodeToken}, "feishu wiki node", func(pageToken string) (listingPage[WikiNode], error) {
+	fetch := func(pageToken string) (listingPage[WikiNode], error) {
 		path := fmt.Sprintf("/open-apis/wiki/v2/spaces/%s/nodes?page_size=50", spaceID)
 		if parentNodeToken != "" {
 			path += "&parent_node_token=" + parentNodeToken
@@ -507,7 +507,8 @@ func (c *Client) ListWikiNodes(ctx context.Context, spaceID string, parentNodeTo
 			}
 		}
 		return listingPage[WikiNode]{Items: resp.Data.Items, More: resp.Data.HasMore, Next: resp.Data.PageToken}, nil
-	})
+	}
+	return listPages(ctx, []string{"wiki", spaceID, parentNodeToken}, "feishu wiki node", fetch)
 }
 
 // GetWikiNode returns metadata for a single wiki node.
@@ -938,10 +939,11 @@ func (c *Client) GetDriveFolderMeta(ctx context.Context, folderToken string) (dr
 
 // ListDriveFilesAllPages lists every direct child of a folder across all pages.
 func (c *Client) ListDriveFilesAllPages(ctx context.Context, folderToken string) ([]DriveFile, error) {
-	return listPages(ctx, []string{"drive", folderToken}, "feishu drive file", func(pageToken string) (listingPage[DriveFile], error) {
+	fetch := func(pageToken string) (listingPage[DriveFile], error) {
 		files, next, more, err := c.listDriveFiles(ctx, folderToken, pageToken)
 		return listingPage[DriveFile]{Items: files, Next: next, More: more}, err
-	})
+	}
+	return listPages(ctx, []string{"drive", folderToken}, "feishu drive file", fetch)
 }
 
 // WalkDriveTree walks a Drive folder subtree depth-first and is the single

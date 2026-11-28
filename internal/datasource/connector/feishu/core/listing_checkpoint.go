@@ -61,7 +61,9 @@ type listingPage[T any] struct {
 
 // Keep only validated nonterminal pages. Every directory, including a restored
 // one, needs a successful live final page before any of its entries are used.
-func listPages[T any](ctx context.Context, directory []string, label string, fetch func(string) (listingPage[T], error)) ([]T, error) {
+func listPages[T any](
+	ctx context.Context, directory []string, label string, fetch func(string) (listingPage[T], error),
+) ([]T, error) {
 	a, _ := ctx.Value(listingAttemptKey{}).(*listingAttempt)
 	var items []T
 	seen := map[string]bool{}
@@ -100,7 +102,8 @@ func listPages[T any](ctx context.Context, directory []string, label string, fet
 			page, err = fetch(token)
 			if err != nil {
 				var apiErr *feishuAPIError
-				if a != nil && errors.As(err, &apiErr) && (apiErr.statusCode == http.StatusUnauthorized || apiErr.statusCode == http.StatusForbidden) && usedCache {
+				if usedCache && errors.As(err, &apiErr) &&
+					(apiErr.statusCode == http.StatusUnauthorized || apiErr.statusCode == http.StatusForbidden) {
 					return nil, a.interrupt(err)
 				}
 				// A saved continuation can expire. Start this directory afresh once.

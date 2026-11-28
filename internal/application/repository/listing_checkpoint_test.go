@@ -33,9 +33,11 @@ func TestListingCheckpointLifecycle(t *testing.T) {
 				require.NoError(t, tx.Exec("CREATE SCHEMA listing_test").Error)
 				require.NoError(t, tx.Exec("SET LOCAL search_path TO listing_test").Error)
 			}
-			require.NoError(t, tx.Exec("CREATE TABLE sync_logs(id varchar(36) PRIMARY KEY, tenant_id bigint, data_source_id text, status text)").Error)
+			require.NoError(t, tx.Exec(`CREATE TABLE sync_logs(
+                id varchar(36) PRIMARY KEY, tenant_id bigint, data_source_id text, status text)`).Error)
 			migrate := func(direction string) {
-				sql, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", dir, version+"_sync_listing_pages."+direction+".sql"))
+				file := version + "_sync_listing_pages." + direction + ".sql"
+				sql, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", dir, file))
 				require.NoError(t, err)
 				require.NoError(t, tx.Exec(string(sql)).Error)
 			}
@@ -62,7 +64,8 @@ func TestListingCheckpointLifecycle(t *testing.T) {
 				data, err = repo.ForJob(ds, status).Load(ctx, "page")
 				require.NoError(t, err)
 				require.Nil(t, data)
-				require.NoError(t, tx.Exec("UPDATE sync_listing_pages SET payload='corrupt' WHERE job_id=?", status).Error)
+				require.NoError(t, tx.Exec("UPDATE sync_listing_pages SET payload='corrupt' WHERE job_id=?",
+					status).Error)
 				_, err = store.Load(ctx, "page")
 				require.ErrorContains(t, err, "checksum")
 				require.NoError(t, tx.Exec("UPDATE sync_logs SET status=? WHERE id=?", status, status).Error)

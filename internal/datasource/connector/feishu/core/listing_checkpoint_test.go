@@ -48,9 +48,13 @@ func TestListingResumesAfterSecondPageFailure(t *testing.T) {
 					token = "a"
 				}
 				if wiki {
-					writeJSON(w, WikiNodeListResponse{Data: WikiNodeListData{Items: []WikiNode{{NodeToken: token}}, PageToken: "next", HasMore: more}})
+					writeJSON(w, WikiNodeListResponse{Data: WikiNodeListData{
+						Items: []WikiNode{{NodeToken: token}}, PageToken: "next", HasMore: more,
+					}})
 				} else {
-					writeJSON(w, DriveFileListResponse{Data: DriveFileListData{Files: []DriveFile{{Token: token}}, NextPageToken: "next", HasMore: more}})
+					writeJSON(w, DriveFileListResponse{Data: DriveFileListData{
+						Files: []DriveFile{{Token: token}}, NextPageToken: "next", HasMore: more,
+					}})
 				}
 			})
 			defer ts.Close()

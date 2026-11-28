@@ -1542,10 +1542,12 @@ func (s *DataSourceService) processSyncStreaming(
 	}
 
 	switch ds.Type {
-	case types.ConnectorTypeFeishu, types.ConnectorTypeLark, types.ConnectorTypeFeishuDrive, types.ConnectorTypeLarkDrive:
+	case types.ConnectorTypeFeishu, types.ConnectorTypeLark,
+		types.ConnectorTypeFeishuDrive, types.ConnectorTypeLarkDrive:
 		// Terminal logs can be replayed to repair a failed source-state write.
 		// Their listing pages have already been retired by the status transition.
-		if s.listingPages != nil && syncLog.Status != types.SyncLogStatusSuccess && syncLog.Status != types.SyncLogStatusPartial {
+		terminal := syncLog.Status == types.SyncLogStatusSuccess || syncLog.Status == types.SyncLogStatusPartial
+		if s.listingPages != nil && !terminal {
 			ctx = feishu.WithListingPageStore(ctx, s.listingPages.ForJob(ds, syncLog.ID))
 		}
 	}

@@ -33,7 +33,9 @@ type JobListingPages struct {
 
 func (s *JobListingPages) Load(ctx context.Context, key string) ([]byte, error) {
 	var data []struct{ Payload, Checksum string }
-	err := s.db.WithContext(ctx).Table("sync_listing_pages").Select("payload, checksum").Where("job_id=? AND tenant_id=? AND source_id=? AND selection=? AND page_key=?", s.job, s.tenant, s.source, s.selection, key).Limit(1).Find(&data).Error
+	err := s.db.WithContext(ctx).Table("sync_listing_pages").
+		Select("payload, checksum").Where("job_id=? AND tenant_id=? AND source_id=? AND selection=? AND page_key=?",
+		s.job, s.tenant, s.source, s.selection, key).Limit(1).Find(&data).Error
 	if err != nil || len(data) == 0 {
 		return nil, err
 	}
@@ -49,7 +51,8 @@ func (s *JobListingPages) Save(ctx context.Context, key string, data []byte) err
 	if s.db.Dialector.Name() == "postgres" {
 		activeLog += " FOR SHARE"
 	}
-	result := s.db.WithContext(ctx).Exec(`INSERT INTO sync_listing_pages (job_id,tenant_id,source_id,selection,page_key,payload,checksum)
+	result := s.db.WithContext(ctx).Exec(`INSERT INTO sync_listing_pages
+        (job_id,tenant_id,source_id,selection,page_key,payload,checksum)
         SELECT ?,?,?,?,?,?,? WHERE EXISTS (`+activeLog+`)
         ON CONFLICT (job_id,tenant_id,source_id,selection,page_key)
         DO UPDATE SET payload=excluded.payload, checksum=excluded.checksum`,
