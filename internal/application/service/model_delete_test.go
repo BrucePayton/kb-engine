@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"testing"
 	"time"
 
@@ -79,6 +80,7 @@ func (s *stubKBRepoForModelDelete) ListUserKBPinIDs(context.Context, uint64, str
 }
 
 type stubAgentRepoForModelDelete struct {
+	interfaces.CustomAgentRepository
 	usages   []types.ModelUsageResource
 	count    *int64
 	usageErr error

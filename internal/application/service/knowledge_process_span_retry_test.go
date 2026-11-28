@@ -9,6 +9,9 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	werrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser/anydoc"
@@ -69,6 +72,7 @@ func TestConvertFailureSpanMatchesTaskOutcome(t *testing.T) {
 			retryable:     true,
 			code:          werrors.ErrCodeDocReaderParseFailed,
 		},
+		{name: "memory admission", rpcErr: fmt.Errorf("recv: %w", status.Error(codes.ResourceExhausted, werrors.ErrCodeDocReaderMemoryCapacity)), retryable: true, code: werrors.ErrCodeDocReaderMemoryCapacity},
 		{name: "reader call fails", rpcErr: transient, retryable: true, code: werrors.ErrCodeDocReaderParseFailed},
 		{
 			name: "CSV expansion budget exceeded", rpcErr: docparser.ErrCSVMarkdownTooLarge,
