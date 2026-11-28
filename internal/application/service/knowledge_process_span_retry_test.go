@@ -49,6 +49,7 @@ func (s spanRetryFileService) GetFile(context.Context, string) (io.ReadCloser, e
 // acknowledged, whereas transport/file errors are returned for queue retry.
 func TestConvertFailureSpanMatchesTaskOutcome(t *testing.T) {
 	transient := errors.New("temporary read failure")
+	capacityWait := status.Error(codes.ResourceExhausted, werrors.ErrCodeDocReaderMemoryCapacity)
 	for _, tc := range []struct {
 		name                    string
 		missingReader           bool
@@ -72,7 +73,11 @@ func TestConvertFailureSpanMatchesTaskOutcome(t *testing.T) {
 			retryable:     true,
 			code:          werrors.ErrCodeDocReaderParseFailed,
 		},
-		{name: "memory admission", rpcErr: fmt.Errorf("recv: %w", status.Error(codes.ResourceExhausted, werrors.ErrCodeDocReaderMemoryCapacity)), retryable: true, code: werrors.ErrCodeDocReaderMemoryCapacity},
+		{
+			name:      "memory admission",
+			rpcErr:    fmt.Errorf("recv: %w", capacityWait),
+			retryable: true, code: werrors.ErrCodeDocReaderMemoryCapacity,
+		},
 		{name: "reader call fails", rpcErr: transient, retryable: true, code: werrors.ErrCodeDocReaderParseFailed},
 		{
 			name: "CSV expansion budget exceeded", rpcErr: docparser.ErrCSVMarkdownTooLarge,
