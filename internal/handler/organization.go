@@ -1596,7 +1596,7 @@ func (h *OrganizationHandler) ListSharedAgents(c *gin.Context) {
 		}
 		if err := h.customAgentService.PopulateUsageSummaries(ctx, agents); err != nil {
 			logger.Errorf(ctx, "Failed to load shared agent usage: %v", err)
-			c.Error(apperrors.NewInternalServerError("Failed to load agent usage"))
+			_ = c.Error(apperrors.NewInternalServerError("Failed to load agent usage"))
 			return
 		}
 	}
@@ -1809,7 +1809,7 @@ func (h *OrganizationHandler) ListOrganizationSharedAgents(c *gin.Context) {
 		}
 		if err := h.customAgentService.PopulateUsageSummaries(ctx, agents); err != nil {
 			logger.Errorf(ctx, "Failed to load shared agent usage: %v", err)
-			c.Error(apperrors.NewInternalServerError("Failed to load agent usage"))
+			_ = c.Error(apperrors.NewInternalServerError("Failed to load agent usage"))
 			return
 		}
 	}

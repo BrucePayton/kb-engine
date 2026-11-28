@@ -3,9 +3,10 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"testing"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -340,6 +341,7 @@ func (s *stubTenantServiceForModelDelete) ListTenants(context.Context) ([]*types
 func (s *stubTenantServiceForModelDelete) UpdateTenant(context.Context, *types.Tenant) (*types.Tenant, error) {
 	return nil, nil
 }
+
 func (s *stubTenantServiceForModelDelete) SetChatHistoryConfig(
 	context.Context, uint64, *types.ChatHistoryConfig,
 ) error {

@@ -16,9 +16,12 @@ type ListingPageStore interface {
 	Save(context.Context, string, []byte) error
 }
 
-type listingStoreKey struct{}
-type listingAttemptKey struct{}
+type (
+	listingStoreKey   struct{}
+	listingAttemptKey struct{}
+)
 
+// WithListingPageStore enables persisted directory pagination for a sync job.
 func WithListingPageStore(ctx context.Context, store ListingPageStore) context.Context {
 	return context.WithValue(ctx, listingStoreKey{}, store)
 }

@@ -9,13 +9,15 @@ import (
 	"gorm.io/gorm"
 )
 
+// ListingCheckpointRepository stores resumable directory pages for sync jobs.
 type ListingCheckpointRepository struct{ db *gorm.DB }
 
+// NewListingCheckpointRepository connects checkpoint storage to the application database.
 func NewListingCheckpointRepository(db *gorm.DB) *ListingCheckpointRepository {
 	return &ListingCheckpointRepository{db}
 }
 
-// Each selection (including credential changes) gets its own digest. Neither
+// ForJob scopes reads and writes to the job and its current configuration. Neither
 // credentials nor configuration are persisted by the checkpoint store.
 func (r *ListingCheckpointRepository) ForJob(ds *types.DataSource, job string) *JobListingPages {
 	return &JobListingPages{
@@ -24,6 +26,7 @@ func (r *ListingCheckpointRepository) ForJob(ds *types.DataSource, job string) *
 	}
 }
 
+// JobListingPages isolates a single job and selection.
 type JobListingPages struct {
 	db                *gorm.DB
 	job               string
@@ -31,6 +34,7 @@ type JobListingPages struct {
 	source, selection string
 }
 
+// Load returns a verified page or nil when the page has not been saved.
 func (s *JobListingPages) Load(ctx context.Context, key string) ([]byte, error) {
 	var data []struct{ Payload, Checksum string }
 	err := s.db.WithContext(ctx).Table("sync_listing_pages").
@@ -45,10 +49,12 @@ func (s *JobListingPages) Load(ctx context.Context, key string) ([]byte, error) 
 	}
 	return raw, nil
 }
+
+// Save records a continuation page while the job remains active.
 func (s *JobListingPages) Save(ctx context.Context, key string, data []byte) error {
 	// Serialize against cancellation/completion so late workers cannot recreate cleaned pages.
 	activeLog := "SELECT id FROM sync_logs WHERE id=? AND tenant_id=? AND data_source_id=? AND status IN ?"
-	if s.db.Dialector.Name() == "postgres" {
+	if s.db.Name() == "postgres" {
 		activeLog += " FOR SHARE"
 	}
 	result := s.db.WithContext(ctx).Exec(`INSERT INTO sync_listing_pages

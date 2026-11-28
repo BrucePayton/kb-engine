@@ -1,21 +1,22 @@
 package repository
 
 import (
+	"os"
+	"path/filepath"
+	"testing"
+
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	"os"
-	"path/filepath"
-	"testing"
 )
 
 func TestListingCheckpointLifecycle(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			dir, version := "sqlite", "000054"
-			var driver gorm.Dialector = sqlite.Open(":memory:")
+			driver := sqlite.Open(":memory:")
 			if dialect == "postgres" {
 				dsn := os.Getenv("WEKNORA_TEST_POSTGRES_DSN")
 				if dsn == "" {

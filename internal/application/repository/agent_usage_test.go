@@ -15,7 +15,7 @@ import (
 func TestAgentUsageScope(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
-			var driver gorm.Dialector = sqlite.Open(":memory:")
+			driver := sqlite.Open(":memory:")
 			if dialect == "postgres" {
 				dsn := os.Getenv("WEKNORA_TEST_POSTGRES_DSN")
 				if dsn == "" {
@@ -61,10 +61,14 @@ func TestAgentUsageScope(t *testing.T) {
 				t.Context(), 1, []string{"a", "b", "unused"}, start, end)
 			require.NoError(t, err)
 			require.ElementsMatch(t, []types.AgentUsageRow{
-				{AgentID: "a", AgentTenantID: 1,
-					AgentUsageSummary: types.AgentUsageSummary{Answers: 4, Sessions: 4, Users: 1}},
-				{AgentID: "b", AgentTenantID: 2,
-					AgentUsageSummary: types.AgentUsageSummary{Answers: 1, Sessions: 1, Users: 1}},
+				{
+					AgentID: "a", AgentTenantID: 1,
+					AgentUsageSummary: types.AgentUsageSummary{Answers: 4, Sessions: 4, Users: 1},
+				},
+				{
+					AgentID: "b", AgentTenantID: 2,
+					AgentUsageSummary: types.AgentUsageSummary{Answers: 1, Sessions: 1, Users: 1},
+				},
 			}, rows)
 		})
 	}

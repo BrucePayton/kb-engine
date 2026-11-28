@@ -461,7 +461,7 @@ func (h *CustomAgentHandler) ListAgents(c *gin.Context) {
 	if c.Query("include_usage_summary") == "true" {
 		if err := h.service.PopulateUsageSummaries(ctx, agents); err != nil {
 			logger.Errorf(ctx, "Failed to load agent usage: %v", err)
-			c.Error(errors.NewInternalServerError("Failed to load agent usage"))
+			_ = c.Error(errors.NewInternalServerError("Failed to load agent usage"))
 			return
 		}
 	}
