@@ -149,6 +149,7 @@ func (r *customAgentRepository) AgentUsage(ctx context.Context, tenantID uint64,
         WHERE s.tenant_id = ? AND s.deleted_at IS NULL AND m.deleted_at IS NULL
           AND m.agent_id IN ? AND m.role = 'assistant' AND m.is_completed = ?
           AND m.created_at >= ? AND m.created_at < ?
+          AND (COALESCE(s.parent_session_id, '') = '' OR m.created_at >= s.created_at)
         GROUP BY m.agent_id, COALESCE(NULLIF(m.agent_tenant_id, 0), s.tenant_id)`,
 		[]string{types.AuthSourceWeb, types.AuthSourceIM, types.AuthSourceAPIDirectHeader, types.AuthSourceAPISignedToken},
 		tenantID, ids, true, start, end).Scan(&rows).Error
