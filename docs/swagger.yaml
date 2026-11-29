@@ -68,6 +68,10 @@ definitions:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Side'
       b:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Side'
+      details:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.CaseDetails'
+      group_id:
+        type: string
       id:
         type: string
       reason:
@@ -78,6 +82,65 @@ definitions:
         type: string
       status:
         type: string
+      suggestion_id:
+        type: string
+      topic:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.CaseDetails:
+    properties:
+      aliases:
+        items:
+          type: string
+        type: array
+      proof:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Proof'
+      recall:
+        items:
+          type: string
+        type: array
+      reconciliation:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Citation:
+    properties:
+      end:
+        type: integer
+      evidence:
+        type: string
+      quote:
+        type: string
+      source_id:
+        type: string
+      start:
+        type: integer
+      version:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Comparison:
+    properties:
+      disproven:
+        items:
+          type: string
+        type: array
+      outcome:
+        type: string
+      pair:
+        type: string
+      quotes:
+        items:
+          type: string
+        type: array
+      reason:
+        type: string
+      recall:
+        items:
+          type: string
+        type: array
+      sources:
+        items:
+          type: string
+        type: array
     type: object
   github_com_Tencent_WeKnora_internal_application_conflict.Decision:
     properties:
@@ -91,6 +154,93 @@ definitions:
         type: string
       revision:
         type: integer
+      suggestion_id:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Diagnostics:
+    properties:
+      candidates:
+        type: integer
+      comparisons:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Comparison'
+        type: array
+      confirmed:
+        type: integer
+      excluded:
+        type: integer
+      expansions:
+        type: integer
+      insufficient:
+        type: integer
+      interrupted_stage:
+        type: string
+      invalid_outputs:
+        type: integer
+      planned:
+        type: integer
+      rebound:
+        type: integer
+      removed:
+        type: integer
+      retained:
+        type: integer
+      rules:
+        type: integer
+      supplements:
+        type: integer
+      truncated:
+        type: integer
+      uncovered:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Finding:
+    properties:
+      citations:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Citation'
+        type: array
+      reason:
+        type: string
+      state:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Group:
+    properties:
+      cases:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Case'
+        type: array
+      id:
+        type: string
+      topic:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.GroupPage:
+    properties:
+      groups:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Group'
+        type: array
+      topics:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Topic'
+        type: array
+      total:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Member:
+    properties:
+      case_id:
+        type: string
+      revision:
+        minimum: 1
+        type: integer
+      suggestion_id:
+        type: string
+    required:
+    - case_id
+    - suggestion_id
     type: object
   github_com_Tencent_WeKnora_internal_application_conflict.Overview:
     properties:
@@ -107,10 +257,29 @@ definitions:
       total:
         type: integer
     type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Proof:
+    properties:
+      checks:
+        additionalProperties:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Finding'
+        type: object
+      gap:
+        type: string
+      outcome:
+        type: string
+      query:
+        type: string
+      reason:
+        type: string
+      suggestion:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Suggestion'
+    type: object
   github_com_Tencent_WeKnora_internal_application_conflict.Scan:
     properties:
       created_at:
         type: string
+      diagnostics:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Diagnostics'
       error:
         type: string
       generation:
@@ -137,6 +306,10 @@ definitions:
     type: object
   github_com_Tencent_WeKnora_internal_application_conflict.Side:
     properties:
+      aliases:
+        items:
+          type: string
+        type: array
       chunks:
         items:
           type: string
@@ -151,6 +324,8 @@ definitions:
         type: integer
       field:
         type: string
+      general:
+        type: boolean
       id:
         type: string
       kind:
@@ -159,12 +334,16 @@ definitions:
         type: integer
       passage:
         type: string
+      passage_start:
+        type: integer
       quote:
         type: string
       refs:
         items:
           type: string
         type: array
+      scope:
+        type: string
       slug:
         type: string
       start:
@@ -174,6 +353,35 @@ definitions:
       title:
         type: string
       version:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.SourcePreview:
+    properties:
+      a:
+        type: string
+      b:
+        type: string
+      generation:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Suggestion:
+    properties:
+      action:
+        type: string
+      citations:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Citation'
+        type: array
+      reason:
+        type: string
+      scope:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.Topic:
+    properties:
+      groups:
+        type: integer
+      name:
         type: string
     type: object
   github_com_Tencent_WeKnora_internal_application_service.CatalogProviderView:
@@ -11009,6 +11217,16 @@ definitions:
     required:
     - enabled
     type: object
+  internal_handler.AdoptSuggestionsRequest:
+    properties:
+      members:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Member'
+        minItems: 1
+        type: array
+    required:
+    - members
+    type: object
   internal_handler.AgentChunkDetail:
     properties:
       chunk_index:
@@ -19396,6 +19614,74 @@ paths:
         role: contributor
       x-agent-hint: Newest first; only the creator or a workspace admin may read it.
         Assistant actions carry via=agent.
+  /knowledge-bases/{id}/conflict-groups:
+    get:
+      parameters:
+      - description: 知识库 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 页码，从 1 开始
+        in: query
+        name: page
+        type: integer
+      - description: 按议题筛选
+        in: query
+        name: topic
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.GroupPage'
+              type: object
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 按议题查看知识冲突与处置建议
+      tags:
+      - 知识库
+  /knowledge-bases/{id}/conflict-groups/{group_id}/adoptions:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 知识库 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 业务案例组 ID
+        in: path
+        name: group_id
+        required: true
+        type: string
+      - description: 建议和案例预期版本
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.AdoptSuggestionsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.DataResponse'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 批量采纳已核验的冲突处置建议
+      tags:
+      - 知识库
   /knowledge-bases/{id}/conflict-scans:
     post:
       parameters:
@@ -19420,6 +19706,37 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: 提交知识库冲突扫描
+      tags:
+      - 知识库
+  /knowledge-bases/{id}/conflict-scans/{scan_id}:
+    get:
+      parameters:
+      - description: 知识库 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 扫描 ID
+        in: path
+        name: scan_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Scan'
+              type: object
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 查看本轮候选、召回依据与复核结论
       tags:
       - 知识库
   /knowledge-bases/{id}/conflict-scans/settings:
@@ -19545,6 +19862,37 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: 提交或撤销冲突裁决
+      tags:
+      - 知识库
+  /knowledge-bases/{id}/conflicts/{case_id}/preview:
+    get:
+      parameters:
+      - description: 知识库 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 冲突 ID
+        in: path
+        name: case_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.SourcePreview'
+              type: object
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 预览两侧原文的跨轮对账状态
       tags:
       - 知识库
   /knowledge-bases/{id}/duplicate:

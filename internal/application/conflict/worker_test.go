@@ -46,10 +46,17 @@ func (m *fixtureChat) Chat(ctx context.Context, messages []chat.Message, _ *chat
 				rules = append(rules, Rule{"会员", "退款期限", "常规订单", p, p})
 			}
 		}
-		out, _ := json.Marshal(map[string]any{"rules": rules})
+		out, _ := json.Marshal(map[string]any{"rules": rules, "context_only": []string{"无关条款。"}})
 		return &types.ChatResponse{Content: string(out)}, nil
 	}
-	return &types.ChatResponse{Content: `{"overlap":true,"exclusive":true,"explained_by_exception_or_precedence":false,"reason":"同一订单的退款期限不同"}`}, nil
+	var in struct {
+		A Rule `json:"rule_a"`
+		B Rule `json:"rule_b"`
+	}
+	if err := json.Unmarshal([]byte(messages[1].Content), &in); err != nil {
+		return nil, err
+	}
+	return &types.ChatResponse{Content: testProof(in.A.Quote, in.B.Quote, "", "")}, nil
 }
 
 type unusedChatMethods interface{ chat.Chat }
@@ -69,6 +76,9 @@ func fixtureDatabase(t *testing.T) (*gorm.DB, *types.KnowledgeBase) {
 	t.Cleanup(func() { sqlDB.Close() })
 	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.Knowledge{}, &types.Chunk{}, &types.WikiPage{}))
 	ddl, err := os.ReadFile("../../../migrations/sqlite/000055_knowledge_conflicts.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(ddl)).Error)
+	ddl, err = os.ReadFile("../../../migrations/sqlite/000056_conflict_proofs.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(ddl)).Error)
 	k := &types.KnowledgeBase{ID: "kb", TenantID: 1, SummaryModelID: "model"}
@@ -186,15 +196,26 @@ func (m *replyModel) Chat(context.Context, []chat.Message, *chat.ChatOptions) (*
 	m.replies = m.replies[1:]
 	return &types.ChatResponse{Content: text}, nil
 }
+func testProof(a, b, name, state string) string {
+	refs := []Citation{{Evidence: "a/0", Quote: a}, {Evidence: "b/1", Quote: b}}
+	p := Proof{Checks: map[string]Finding{}, Reason: "期限不同", Suggestion: &Suggestion{Action: "keep_a", Reason: "审批意见", Scope: "常规订单", Citations: refs}}
+	for _, key := range obligations {
+		value := "yes"
+		if key == name {
+			value = state
+		}
+		p.Checks[key] = Finding{value, key, refs}
+	}
+	raw, _ := json.Marshal(p)
+	return string(raw)
+}
+
 func TestProofRequiresIndependentReviewAndValidQuotes(t *testing.T) {
-	const positive = `{"overlap":true,"exclusive":true,"explained_by_exception_or_precedence":false,"reason":"相同条件、唯一结果不同"}`
-	for _, negative := range []string{
-		`{"overlap":false,"exclusive":true,"explained_by_exception_or_precedence":false,"reason":"有效期互斥"}`,
-		`{"overlap":true,"exclusive":false,"explained_by_exception_or_precedence":false,"reason":"结果相同"}`,
-		`{"overlap":true,"exclusive":true,"explained_by_exception_or_precedence":true,"reason":"存在覆盖条款"}`,
-	} {
-		m := &replyModel{replies: []string{positive, negative}}
-		v, err := judge(context.Background(), m, Side{}, Side{})
+	a := Side{Passage: "甲", Rule: Rule{Quote: "甲"}}
+	b := Side{Passage: "乙", Rule: Rule{Quote: "乙"}}
+	for _, key := range obligations {
+		m := &replyModel{replies: []string{testProof("甲", "乙", "", ""), testProof("甲", "乙", key, "no")}}
+		v, err := judge(context.Background(), m, a, b, nil)
 		require.NoError(t, err)
 		require.False(t, v.Confirmed)
 		require.NotEmpty(t, v.Reason)
@@ -203,7 +224,7 @@ func TestProofRequiresIndependentReviewAndValidQuotes(t *testing.T) {
 	m := &replyModel{replies: []string{`{"rules":[{"subject":"会员","field":"退款","conclusion":"免费","quote":"伪造引文"}]}`}}
 	_, err := extract(context.Background(), m, document{text: "退款需收费。"})
 	require.Error(t, err)
-	m.replies = []string{`{"rules":[{"subject":"会员","field":"退款","conclusion":"收费","quote":"退款需收费。"}]}`}
+	m.replies = []string{`{"context_only":["甲🙂"],"rules":[{"subject":"会员","field":"退款","conclusion":"收费","quote":"退款需收费。"}]}`}
 	rules, err := extract(context.Background(), m, document{text: "甲🙂\n退款需收费。"})
 	require.NoError(t, err)
 	require.Len(t, rules, 1)

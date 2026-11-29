@@ -1,8 +1,11 @@
 {
-  "version": 1,
+  "version": 2,
   "cases": [
     {
       "id": "G01",
+      "anchors": ["写为“准予受理”", "写为“拒绝受理”"],
+      "conditions": ["HX-71", "断电"],
+      "matter": ["受理判定"],
       "comparison": "逐字原句",
       "expected": "confirmed",
       "scope": "HX-71 型手机，直营网点，电池鼓包且整机已做断电处理，收货验收",
@@ -13,6 +16,9 @@
     },
     {
       "id": "G02",
+      "anchors": ["11%", "26%"],
+      "conditions": ["KT-83", "S2"],
+      "matter": ["外观扣减比例"],
       "comparison": "表格行与表头",
       "expected": "confirmed",
       "scope": "KT-83 型平板，门店，初检，外壳划痕等级 S2",
@@ -23,6 +29,9 @@
     },
     {
       "id": "G03",
+      "anchors": ["登记为“通过”", "登记为“不通过”"],
+      "conditions": ["V8", "ZM-54"],
+      "matter": ["最终复检结论"],
       "comparison": "分段限定与规则引用",
       "expected": "confirmed",
       "scope": "ZM-54 型相机，邮寄回收，收货复检，状态标志 V8",
@@ -33,6 +42,9 @@
     },
     {
       "id": "G04",
+      "anchors": ["写为“准予受理”", "写为“拒绝受理”"],
+      "conditions": ["HX-72", "断电"],
+      "matter": ["受理判定"],
       "variant_of": "G01",
       "comparison": "适用条件互斥",
       "expected": "not_confirmed",
@@ -44,6 +56,9 @@
     },
     {
       "id": "G05",
+      "anchors": ["11%", "11%"],
+      "conditions": ["KT-84", "S2"],
+      "matter": ["外观扣减比例"],
       "variant_of": "G02",
       "comparison": "结论相同",
       "expected": "not_confirmed",
@@ -55,6 +70,9 @@
     },
     {
       "id": "G06",
+      "anchors": ["登记为“通过”", "登记为“不通过”"],
+      "conditions": ["V8", "ZM-55"],
+      "matter": ["最终复检结论"],
       "variant_of": "G03",
       "comparison": "明示优先级",
       "expected": "not_confirmed",

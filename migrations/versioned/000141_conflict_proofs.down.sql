@@ -1,0 +1,17 @@
+DROP TRIGGER conflict_context_insert ON chunks;
+DROP FUNCTION conflict_context_insert_fn();
+DROP TRIGGER conflict_context_update ON chunks;
+DROP FUNCTION conflict_context_update_fn();
+DROP TRIGGER conflict_context_delete ON chunks;
+DROP FUNCTION conflict_context_delete_fn();
+DROP INDEX conflict_topics;
+DROP INDEX conflict_groups;
+ALTER TABLE conflict_cases DROP COLUMN topic;
+DROP INDEX conflict_doc_a;
+DROP INDEX conflict_doc_b;
+ALTER TABLE conflict_cases DROP COLUMN details;
+ALTER TABLE conflict_cases DROP COLUMN group_id;
+ALTER TABLE conflict_cases DROP COLUMN doc_a;
+ALTER TABLE conflict_cases DROP COLUMN doc_b;
+ALTER TABLE conflict_scans DROP COLUMN diagnostics;
+ALTER TABLE conflict_decisions DROP COLUMN suggestion_id;

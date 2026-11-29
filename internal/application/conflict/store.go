@@ -30,41 +30,49 @@ type Scope struct {
 func (Scope) TableName() string { return "conflict_scopes" }
 
 type Scan struct {
-	ID         string    `json:"id"`
-	KBID       string    `gorm:"column:kb_id" json:"-"`
-	Generation int64     `json:"generation"`
-	Status     string    `json:"status"`
-	Processed  int       `json:"processed"`
-	Total      int       `json:"total"`
-	Error      string    `json:"error,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	Diagnostics Diagnostics `gorm:"serializer:json" json:"diagnostics"`
+	ID          string      `json:"id"`
+	KBID        string      `gorm:"column:kb_id" json:"-"`
+	Generation  int64       `json:"generation"`
+	Status      string      `json:"status"`
+	Processed   int         `json:"processed"`
+	Total       int         `json:"total"`
+	Error       string      `json:"error,omitempty"`
+	CreatedAt   time.Time   `json:"created_at"`
 }
 
 func (Scan) TableName() string { return "conflict_scans" }
 
 type Case struct {
-	ID       string `json:"id"`
-	KBID     string `gorm:"column:kb_id" json:"-"`
-	KeyA     string `json:"-"`
-	KeyB     string `json:"-"`
-	SourceA  string `json:"-"`
-	SourceB  string `json:"-"`
-	SideA    Side   `gorm:"serializer:json" json:"a"`
-	SideB    Side   `gorm:"serializer:json" json:"b"`
-	Reason   string `json:"reason"`
-	Status   string `json:"status"`
-	Revision int64  `json:"revision"`
-	ScanID   string `json:"scan_id"`
+	Topic        string      `json:"topic,omitempty"`
+	SuggestionID string      `gorm:"-" json:"suggestion_id,omitempty"`
+	Details      CaseDetails `gorm:"serializer:json" json:"details"`
+	GroupID      string      `json:"group_id"`
+	DocA         string      `json:"-"`
+	DocB         string      `json:"-"`
+	ID           string      `json:"id"`
+	KBID         string      `gorm:"column:kb_id" json:"-"`
+	KeyA         string      `json:"-"`
+	KeyB         string      `json:"-"`
+	SourceA      string      `json:"-"`
+	SourceB      string      `json:"-"`
+	SideA        Side        `gorm:"serializer:json" json:"a"`
+	SideB        Side        `gorm:"serializer:json" json:"b"`
+	Reason       string      `json:"reason"`
+	Status       string      `json:"status"`
+	Revision     int64       `json:"revision"`
+	ScanID       string      `json:"scan_id"`
 }
 
 func (Case) TableName() string { return "conflict_cases" }
 
 type Decision struct {
-	CaseID    string    `json:"case_id"`
-	Revision  int64     `json:"revision"`
-	Actor     string    `json:"actor"`
-	Action    string    `json:"action"`
-	CreatedAt time.Time `json:"created_at"`
+	SuggestionID string    `json:"suggestion_id,omitempty"`
+	CaseID       string    `json:"case_id"`
+	Revision     int64     `json:"revision"`
+	Actor        string    `json:"actor"`
+	Action       string    `json:"action"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 func (Decision) TableName() string { return "conflict_decisions" }
@@ -149,11 +157,17 @@ func (s *Service) Overview(ctx context.Context, k *types.KnowledgeBase, page int
 	if err := scopedRows(db, k).Order("created_at DESC").Limit(10).Find(&v.Scans).Error; err != nil {
 		return v, err
 	}
+	for i := range v.Scans {
+		v.Scans[i].Diagnostics.Comparisons = nil
+	}
 	q := scopedRows(db.Model(&Case{}), k)
 	if err := q.Count(&v.Total).Error; err != nil {
 		return v, err
 	}
 	err := q.Order("CASE WHEN status = 'pending' THEN 0 ELSE 1 END, id").Limit(25).Offset((page - 1) * 25).Find(&v.Cases).Error
+	for i := range v.Cases {
+		v.Cases[i].SuggestionID = suggestionKey(v.Cases[i])
+	}
 	return v, err
 }
 
@@ -169,28 +183,121 @@ func (s *Service) Decide(ctx context.Context, k *types.KnowledgeBase, id, actor,
 	default:
 		return errors.New("invalid conflict decision")
 	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return decide(tx, k, id, actor, action, revision, "") })
+}
+
+func decide(tx *gorm.DB, k *types.KnowledgeBase, id, actor, action string, revision int64, suggestion string) error {
+	status := action
+	if action == "undo" {
+		status = "pending"
+	}
+	q := scopedRows(tx.Model(&Case{}), k).Where("id = ? AND kb_id = ? AND revision = ? AND status NOT IN ?", id, k.ID, revision, []string{"stale", status})
+	res := q.Updates(map[string]any{"revision": revision + 1, "status": status})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		// Retried writes with the same actor, action and expected revision are idempotent.
+		var n int64
+		err := scopedRows(tx.Model(&Decision{}), k).Joins("JOIN conflict_cases c ON c.id=conflict_decisions.case_id AND c.revision=conflict_decisions.revision").Where("c.kb_id=? AND c.id=? AND c.revision=? AND actor=? AND action=? AND suggestion_id=?", k.ID, id, revision+1, actor, action, suggestion).Count(&n).Error
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return nil
+		}
+		return ErrStale
+	}
+	return tx.Create(&Decision{CaseID: id, Actor: actor, Action: action, Revision: revision + 1, SuggestionID: suggestion}).Error
+}
+
+type Topic struct {
+	Name   string `json:"name"`
+	Groups int64  `json:"groups"`
+}
+
+type GroupPage struct {
+	Topics []Topic `json:"topics"`
+	Groups []Group `json:"groups"`
+	Total  int64   `json:"total"`
+}
+
+func (s *Service) Groups(ctx context.Context, k *types.KnowledgeBase, page int, topic string) (GroupPage, error) {
+	var p GroupPage
+	db := s.db.WithContext(ctx)
+	group := "COALESCE(NULLIF(group_id,''),id)"
+	if err := scopedRows(db.Model(&Case{}), k).Select("topic AS name, COUNT(DISTINCT " + group + ") AS groups").Where("topic<>''").Group("topic").Order("topic").Scan(&p.Topics).Error; err != nil {
+		return p, err
+	}
+	scoped := func() *gorm.DB {
+		dbq := scopedRows(db.Model(&Case{}), k)
+		if topic != "" {
+			dbq = dbq.Where("topic=?", topic)
+		}
+		return dbq
+	}
+	q := scoped()
+	if err := q.Select("COUNT(DISTINCT " + group + ")").Scan(&p.Total).Error; err != nil {
+		return p, err
+	}
+	var ids []string
+	if err := scoped().Select(group+" AS gid").Group(group).Order("MIN(CASE WHEN status='pending' THEN 0 ELSE 1 END), gid").Limit(25).Offset((page-1)*25).Pluck(group, &ids).Error; err != nil {
+		return p, err
+	}
+	if len(ids) == 0 {
+		return p, nil
+	}
+	var cases []Case
+	if err := scopedRows(db, k).Where(group+" IN ?", ids).Order("id").Find(&cases).Error; err != nil {
+		return p, err
+	}
+	byID := map[string][]Case{}
+	for _, c := range cases {
+		gid := c.GroupID
+		if gid == "" {
+			gid = c.ID
+		}
+		c.SuggestionID = suggestionKey(c)
+		byID[gid] = append(byID[gid], c)
+	}
+	for _, id := range ids {
+		if list := byID[id]; len(list) > 0 {
+			p.Groups = append(p.Groups, Group{id, groupTopic(list[0]), list})
+		}
+	}
+	return p, nil
+}
+func (s *Service) Adopt(ctx context.Context, k *types.KnowledgeBase, groupID, actor string, members []Member) error {
+	if len(members) == 0 || actor == "" {
+		return ErrStale
+	}
+	sortMembers(members)
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		status := action
-		if action == "undo" {
-			status = "pending"
-		}
-		q := scopedRows(tx.Model(&Case{}), k).Where("id = ? AND kb_id = ? AND revision = ? AND status NOT IN ?", id, k.ID, revision, []string{"stale", status})
-		res := q.Updates(map[string]any{"revision": revision + 1, "status": status})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected != 1 {
-			// Retried writes with the same actor, action and expected revision are idempotent.
-			var n int64
-			err := scopedRows(tx.Model(&Decision{}), k).Joins("JOIN conflict_cases c ON c.id=conflict_decisions.case_id AND c.revision=conflict_decisions.revision").Where("c.kb_id=? AND c.id=? AND c.revision=? AND actor=? AND action=?", k.ID, id, revision+1, actor, action).Count(&n).Error
-			if err != nil {
+		for i, m := range members {
+			if m.SuggestionID == "" || (i > 0 && members[i-1].CaseID == m.CaseID) {
+				return ErrStale
+			}
+			var c Case
+			res := scopedRows(tx.Clauses(clause.Locking{Strength: "UPDATE"}), k).Where("id=? AND group_id=?", m.CaseID, groupID).Limit(1).Find(&c)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 || suggestionKey(c) != m.SuggestionID || c.Details.Proof.Suggestion == nil {
+				return ErrStale
+			}
+			if c.Revision == m.Revision && c.Status != "pending" {
+				return ErrStale
+			}
+			if err := decide(tx, k, c.ID, actor, c.Details.Proof.Suggestion.Action, m.Revision, m.SuggestionID); err != nil {
 				return err
 			}
-			if n > 0 {
-				return nil
-			}
-			return ErrStale
 		}
-		return tx.Create(&Decision{CaseID: id, Actor: actor, Action: action, Revision: revision + 1}).Error
+		return nil
 	})
+}
+
+func (s *Service) ScanReport(ctx context.Context, k *types.KnowledgeBase, id string) (Scan, error) {
+	var run Scan
+	err := scopedRows(s.db.WithContext(ctx), k).Where("id=?", id).First(&run).Error
+	return run, err
 }

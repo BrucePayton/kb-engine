@@ -10,6 +10,7 @@ import (
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type ConflictScanSettingsRequest struct {
@@ -40,6 +41,10 @@ func (h *ConflictHandler) scope(c *gin.Context) *types.KnowledgeBase {
 }
 
 func conflictResult(c *gin.Context, status int, data any, err error) {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		_ = c.Error(apperrors.NewNotFoundError("Conflict case not found"))
+		return
+	}
 	if errors.Is(err, conflict.ErrStale) {
 		_ = c.Error(apperrors.NewConflictError("The evidence or decision has changed. Refresh before retrying."))
 		return
@@ -166,6 +171,14 @@ func (h *ConflictHandler) Decide(c *gin.Context) {
 		_ = c.Error(apperrors.NewBadRequestError("invalid action or expected revision"))
 		return
 	}
+	actor := conflictActor(c)
+	if actor == "" {
+		return
+	}
+	conflictResult(c, http.StatusOK, nil, h.service.Decide(c.Request.Context(), kb, c.Param("case_id"), actor, req.Action, req.Revision))
+}
+
+func conflictActor(c *gin.Context) string {
 	ctx := c.Request.Context()
 	principal, _ := types.PrincipalFromContext(ctx)
 	actor := principal.StorageID()
@@ -174,7 +187,103 @@ func (h *ConflictHandler) Decide(c *gin.Context) {
 	}
 	if actor == "" {
 		_ = c.Error(apperrors.NewForbiddenError("An identified reviewer is required"))
+		return ""
+	}
+	return actor
+}
+
+type AdoptSuggestionsRequest struct {
+	Members []conflict.Member `json:"members" binding:"required,min=1,dive"`
+}
+
+// Groups godoc
+// @Summary 按议题查看知识冲突与处置建议
+// @Tags 知识库
+// @Produce json
+// @Security Bearer
+// @Security ApiKeyAuth
+// @Param id path string true "知识库 ID"
+// @Param page query int false "页码，从 1 开始"
+// @Param topic query string false "按议题筛选"
+// @Success 200 {object} handler.DataResponse{data=conflict.GroupPage}
+// @Router /knowledge-bases/{id}/conflict-groups [get]
+func (h *ConflictHandler) Groups(c *gin.Context) {
+	kb := h.scope(c)
+	if kb == nil {
 		return
 	}
-	conflictResult(c, http.StatusOK, nil, h.service.Decide(ctx, kb, c.Param("case_id"), actor, req.Action, req.Revision))
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page < 1 || page > 1000000 {
+		_ = c.Error(apperrors.NewBadRequestError("invalid page"))
+		return
+	}
+	result, err := h.service.Groups(c.Request.Context(), kb, page, c.Query("topic"))
+	conflictResult(c, http.StatusOK, result, err)
+}
+
+// Adopt godoc
+// @Summary 批量采纳已核验的冲突处置建议
+// @Tags 知识库
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Security ApiKeyAuth
+// @Param id path string true "知识库 ID"
+// @Param group_id path string true "业务案例组 ID"
+// @Param request body handler.AdoptSuggestionsRequest true "建议和案例预期版本"
+// @Success 200 {object} handler.DataResponse
+// @Router /knowledge-bases/{id}/conflict-groups/{group_id}/adoptions [post]
+func (h *ConflictHandler) Adopt(c *gin.Context) {
+	kb := h.scope(c)
+	if kb == nil {
+		return
+	}
+	var req AdoptSuggestionsRequest
+	if c.ShouldBindJSON(&req) != nil {
+		_ = c.Error(apperrors.NewBadRequestError("invalid suggestions"))
+		return
+	}
+	actor := conflictActor(c)
+	if actor == "" {
+		return
+	}
+	conflictResult(c, http.StatusOK, nil, h.service.Adopt(c.Request.Context(), kb, c.Param("group_id"), actor, req.Members))
+}
+
+// Preview godoc
+// @Summary 预览两侧原文的跨轮对账状态
+// @Tags 知识库
+// @Produce json
+// @Security Bearer
+// @Security ApiKeyAuth
+// @Param id path string true "知识库 ID"
+// @Param case_id path string true "冲突 ID"
+// @Success 200 {object} handler.DataResponse{data=conflict.SourcePreview}
+// @Router /knowledge-bases/{id}/conflicts/{case_id}/preview [get]
+func (h *ConflictHandler) Preview(c *gin.Context) {
+	kb := h.scope(c)
+	if kb == nil {
+		return
+	}
+	result, err := h.service.Preview(c.Request.Context(), kb, c.Param("case_id"))
+	conflictResult(c, http.StatusOK, result, err)
+}
+
+// Report godoc
+// @Summary 查看本轮候选、召回依据与复核结论
+// @Tags 知识库
+// @Produce json
+// @Security Bearer
+// @Security ApiKeyAuth
+// @Param id path string true "知识库 ID"
+// @Param scan_id path string true "扫描 ID"
+// @Success 200 {object} handler.DataResponse{data=conflict.Scan}
+// @Router /knowledge-bases/{id}/conflict-scans/{scan_id} [get]
+func (h *ConflictHandler) Report(c *gin.Context) {
+	kb := h.scope(c)
+	if kb == nil {
+		return
+	}
+	result, err := h.service.ScanReport(c.Request.Context(), kb, c.Param("scan_id"))
+	conflictResult(c, http.StatusOK, result, err)
 }

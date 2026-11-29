@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/hibiken/asynq"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -110,7 +112,7 @@ func (s *Service) Handle(ctx context.Context, t *asynq.Task) error {
 		// Persist the partial run even when the queue deadline has already expired.
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return s.finish(finishCtx, run, scanResult{}, context.DeadlineExceeded)
+		return s.finish(finishCtx, run, found, context.DeadlineExceeded)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -265,12 +267,12 @@ func dropTranscripts(rules []Side) []Side {
 }
 
 type scanResult struct {
-	cases    []Case
-	baseline map[string]string
-}
-
-func recallKeys(r Side) []string {
-	return []string{"subject/" + strings.ToLower(strings.TrimSpace(r.Subject)), "field/" + strings.ToLower(strings.TrimSpace(r.Field))}
+	unavailable map[string]bool
+	docs        snapshot
+	diagnostics Diagnostics
+	outcomes    map[string]string
+	cases       []Case
+	baseline    map[string]string
 }
 
 func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (scanResult, error) {
@@ -294,17 +296,22 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 		}
 		return update.Updates(map[string]any{"total": total, "processed": 0, "status": "running"}).Error
 	}
+	result := scanResult{docs: snapshot{}, outcomes: map[string]string{}}
 	var rules []Side
 	seen := map[string]bool{}
 	counts := map[string]int{}
 	processed := 0
 	err := s.walkDocuments(ctx, k, begin, func(d document) error {
-		key := digest("rules-v1", k.SummaryModelID, d.Kind, d.Document, d.text, d.Title)
-		sides, err := cached(db, k.ID, key, func() ([]Side, error) { return extract(ctx, model, d) })
+		result.docs[documentKey(d.Source)] = append(result.docs[documentKey(d.Source)], d)
+		key := digest("rules-v6", k.SummaryModelID, d.Kind, d.Document, d.text, d.Title)
+		ex, err := cached(db, k.ID, key, func() (extraction, error) { return extractRules(ctx, model, d) })
 		if err != nil {
+			result.diagnostics.InterruptedStage = "extract"
 			return fmt.Errorf("source %s: %w", d.ID, err)
 		}
-		for _, side := range sides {
+		result.diagnostics.Supplements += ex.Supplements
+		result.diagnostics.Uncovered += ex.Uncovered
+		for _, side := range ex.Sides {
 			side.Source = d.Source
 			position := digest(side.ID, fmt.Sprint(side.Start), fmt.Sprint(side.End), side.Subject, side.Field, side.Condition, side.Conclusion)
 			if !seen[position] {
@@ -316,7 +323,15 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 		return update.Update("processed", processed).Error
 	})
 	if err != nil {
-		return scanResult{}, err
+		result.diagnostics.Rules = len(rules)
+		if result.diagnostics.InterruptedStage == "" {
+			result.diagnostics.InterruptedStage = "read_sources"
+		}
+		return result, err
+	}
+	result.unavailable, err = unavailableDocuments(db, &k)
+	if err != nil {
+		return result, err
 	}
 	rules = dropTranscripts(rules)
 	for _, r := range rules {
@@ -332,7 +347,24 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 	baseline := make(map[string]string, len(rules))
 	stableSources := map[string]Side{}
 	changed := make([]bool, len(rules))
-	buckets := map[string][]int{}
+	buckets := map[cue][]int{}
+	cues := make([][]cue, len(rules))
+	result.docs.sort()
+	versions := map[string]string{}
+	for key, parts := range result.docs {
+		var inputs []string
+		for _, d := range parts {
+			inputs = append(inputs, d.ID, d.Version, fmt.Sprint(d.Offset))
+		}
+		versions[key] = digest(inputs...)
+	}
+	slices.SortFunc(rules, func(a, b Side) int {
+		if c := strings.Compare(a.ID, b.ID); c != 0 {
+			return c
+		}
+		return a.Start - b.Start
+	})
+	result.diagnostics.Rules = len(rules)
 	for i, r := range rules {
 		key := evidenceKey(r)
 		if counts[key] > 1 {
@@ -340,17 +372,18 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 		}
 		keys[i] = key
 		// Wiki provenance affects whether two rules are independent evidence.
-		baseline[key] = digest("comparison-v1", k.SummaryModelID, r.Subject, r.Field,
+		baseline[key] = digest("comparison-v6", versions[documentKey(r.Source)], k.SummaryModelID, r.Subject, r.Field,
 			r.Condition, r.Conclusion, r.Title, strings.Join(r.Refs, "/"), strings.Join(r.Chunks, "/"))
 		changed[i] = baseline[key] != previous[key]
 		if !changed[i] {
 			stableSources[key] = r
 		}
-		for _, bucket := range recallKeys(r) {
+		cues[i] = recallKeys(r)
+		for _, bucket := range cues[i] {
 			buckets[bucket] = append(buckets[bucket], i)
 		}
 	}
-	result := scanResult{baseline: baseline}
+	result.baseline = baseline
 	if scope.LastRun != "" && len(stableSources) > 0 {
 		var prior []Case
 		err := db.Where("kb_id=? AND scan_id=?", k.ID, scope.LastRun).FindInBatches(&prior, 100, func(_ *gorm.DB, _ int) error {
@@ -372,19 +405,22 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 			return scanResult{}, err
 		}
 	}
+	type pair struct {
+		a, b       Side
+		ak, bk, id string
+		candidate  candidate
+		proof      verdict
+	}
+	var pairs []pair
+	const scanBudget = 64
 	for i, r := range rules {
 		if !changed[i] {
 			continue
 		}
-		candidates := map[int]bool{}
-		for _, key := range recallKeys(r) {
-			for _, n := range buckets[key] {
-				if n != i && (!changed[n] || n < i) {
-					candidates[n] = true
-				}
-			}
-		}
-		for n := range candidates {
+		list, truncated := candidatesFor(i, rules, cues, buckets, changed, keys)
+		result.diagnostics.Truncated += truncated
+		for _, candidate := range list {
+			n := candidate.index
 			a, b := rules[n], r
 			ak, bk := keys[n], keys[i]
 			if a.Quote == b.Quote && (a.ID == b.ID || slices.Contains(b.Refs, a.Document) || slices.Contains(a.Refs, b.Document)) {
@@ -394,17 +430,57 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 				ak, bk = bk, ak
 				a, b = b, a
 			}
-			id := digest(k.ID, ak, bk)
-			proof, err := cached(db, k.ID, digest("proof-v1", id, baseline[ak], baseline[bk]), func() (verdict, error) { return judge(ctx, model, a, b) })
-			if err != nil {
-				return scanResult{}, err
+			pairs = append(pairs, pair{a: a, b: b, ak: ak, bk: bk, id: digest(k.ID, ak, bk), candidate: candidate})
+		}
+		sort.Slice(pairs, func(i, j int) bool {
+			if pairs[i].candidate.score != pairs[j].candidate.score {
+				return pairs[i].candidate.score > pairs[j].candidate.score
 			}
-			if proof.Confirmed {
-				result.cases = append(result.cases, Case{ID: id, KBID: k.ID, KeyA: ak, KeyB: bk, SourceA: a.ID, SourceB: b.ID, SideA: a, SideB: b, Status: "pending", Revision: 1, ScanID: run.ID, Reason: proof.Reason})
-			}
+			return pairs[i].id < pairs[j].id
+		})
+		if len(pairs) > scanBudget {
+			result.diagnostics.Truncated += len(pairs) - scanBudget
+			pairs = pairs[:scanBudget]
 		}
 	}
-	return result, nil
+	result.diagnostics.Planned = len(pairs)
+	group, workCtx := errgroup.WithContext(ctx)
+	group.SetLimit(3)
+	for i := range pairs {
+		p := &pairs[i]
+		group.Go(func() error {
+			if err := workCtx.Err(); err != nil {
+				return err
+			}
+			var err error
+			p.proof, err = cached(db.WithContext(workCtx), k.ID, digest("proof-v5", p.id, baseline[p.ak], baseline[p.bk]), func() (verdict, error) { return judge(workCtx, model, p.a, p.b, result.docs) })
+			if errors.Is(err, errInvalidResponse) {
+				p.proof = verdict{Reason: "模型复核结果未通过格式校验", Proof: Proof{Outcome: "insufficient", Gap: "invalid_output", Reason: "模型复核结果未通过格式校验"}}
+				return nil
+			}
+			return err
+		})
+	}
+	workErr := group.Wait()
+	if workErr != nil {
+		result.diagnostics.InterruptedStage = "compare"
+	}
+	for _, p := range pairs {
+		if p.proof.Proof.Outcome == "" {
+			continue
+		}
+		proof, a, b, id := p.proof, p.a, p.b, p.id
+		result.diagnostics.record(id, a, b, p.candidate.reasons, proof)
+		result.outcomes[id] = proof.Proof.Outcome
+		if proof.Proof.Gap != "" {
+			delete(result.baseline, p.ak)
+			delete(result.baseline, p.bk)
+		}
+		if proof.Confirmed {
+			result.cases = append(result.cases, Case{ID: digest(id, sideMeaning(a), sideMeaning(b)), Details: CaseDetails{Proof: proof.Proof, Recall: p.candidate.reasons}, KBID: k.ID, KeyA: p.ak, KeyB: p.bk, SourceA: a.ID, SourceB: b.ID, SideA: a, SideB: b, Status: "pending", Revision: 1, ScanID: run.ID, Reason: proof.Reason})
+		}
+	}
+	return result, workErr
 }
 
 func (s *Service) finish(ctx context.Context, run Scan, found scanResult, detectErr error) error {
@@ -425,33 +501,7 @@ func (s *Service) finish(ctx context.Context, run Scan, found scanResult, detect
 			status = "failed"
 			msg = "Detection incomplete. See the server log for scan " + run.ID
 		default:
-			for _, c := range found.cases {
-				// Persist findings only after coverage is complete. Preserve concurrent human decisions.
-				var existing Case
-				res := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", c.ID).Limit(1).Find(&existing)
-				if res.Error != nil {
-					return res.Error
-				}
-				if res.RowsAffected > 0 {
-					c.Revision = existing.Revision
-					c.Status = existing.Status
-					if c.Status == "stale" {
-						c.Revision++
-						c.Status = "pending"
-						var last Decision
-						if err := tx.Where("case_id=?", c.ID).Order("revision DESC").Limit(1).Find(&last).Error; err != nil {
-							return err
-						}
-						if last.Action != "" && last.Action != "undo" {
-							c.Status = last.Action
-						}
-					}
-				}
-				if err := tx.Save(&c).Error; err != nil {
-					return err
-				}
-			}
-			if err := tx.Model(&Case{}).Where("kb_id=? AND scan_id<>? AND status<>'stale'", run.KBID, run.ID).Updates(map[string]any{"status": "stale", "revision": gorm.Expr("revision+1")}).Error; err != nil {
+			if err := reconcile(tx, run, &found); err != nil {
 				return err
 			}
 			encoded, err := json.Marshal(found.baseline)
@@ -465,6 +515,10 @@ func (s *Service) finish(ctx context.Context, run Scan, found scanResult, detect
 		if err := tx.Model(&Scope{}).Where("kb_id=?", run.KBID).Updates(changes).Error; err != nil {
 			return err
 		}
-		return tx.Model(&Scan{}).Where("id=?", run.ID).Updates(map[string]any{"status": status, "error": msg}).Error
+		stats, err := json.Marshal(found.diagnostics)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&Scan{}).Where("id=?", run.ID).Updates(map[string]any{"status": status, "error": msg, "diagnostics": string(stats)}).Error
 	})
 }

@@ -6781,6 +6781,121 @@
                 "x-agent-hint": "Newest first; only the creator or a workspace admin may read it. Assistant actions carry via=agent."
             }
         },
+        "/knowledge-bases/{id}/conflict-groups": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "按议题查看知识冲突与处置建议",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "页码，从 1 开始",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按议题筛选",
+                        "name": "topic",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.GroupPage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
+        "/knowledge-bases/{id}/conflict-groups/{group_id}/adoptions": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "批量采纳已核验的冲突处置建议",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "业务案例组 ID",
+                        "name": "group_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "建议和案例预期版本",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.AdoptSuggestionsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.DataResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
         "/knowledge-bases/{id}/conflict-scans": {
             "post": {
                 "produces": [
@@ -6864,6 +6979,61 @@
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.DataResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
+        "/knowledge-bases/{id}/conflict-scans/{scan_id}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "查看本轮候选、召回依据与复核结论",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "扫描 ID",
+                        "name": "scan_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Scan"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     }
                 },
@@ -7029,6 +7199,61 @@
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.DataResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
+        "/knowledge-bases/{id}/conflicts/{case_id}/preview": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "预览两侧原文的跨轮对账状态",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "冲突 ID",
+                        "name": "case_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.SourcePreview"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     }
                 },
@@ -25880,6 +26105,12 @@
                 "b": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Side"
                 },
+                "details": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.CaseDetails"
+                },
+                "group_id": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -25894,6 +26125,96 @@
                 },
                 "status": {
                     "type": "string"
+                },
+                "suggestion_id": {
+                    "type": "string"
+                },
+                "topic": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.CaseDetails": {
+            "type": "object",
+            "properties": {
+                "aliases": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "proof": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Proof"
+                },
+                "recall": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reconciliation": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Citation": {
+            "type": "object",
+            "properties": {
+                "end": {
+                    "type": "integer"
+                },
+                "evidence": {
+                    "type": "string"
+                },
+                "quote": {
+                    "type": "string"
+                },
+                "source_id": {
+                    "type": "string"
+                },
+                "start": {
+                    "type": "integer"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Comparison": {
+            "type": "object",
+            "properties": {
+                "disproven": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "outcome": {
+                    "type": "string"
+                },
+                "pair": {
+                    "type": "string"
+                },
+                "quotes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "recall": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -25914,6 +26235,138 @@
                 },
                 "revision": {
                     "type": "integer"
+                },
+                "suggestion_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Diagnostics": {
+            "type": "object",
+            "properties": {
+                "candidates": {
+                    "type": "integer"
+                },
+                "comparisons": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Comparison"
+                    }
+                },
+                "confirmed": {
+                    "type": "integer"
+                },
+                "excluded": {
+                    "type": "integer"
+                },
+                "expansions": {
+                    "type": "integer"
+                },
+                "insufficient": {
+                    "type": "integer"
+                },
+                "interrupted_stage": {
+                    "type": "string"
+                },
+                "invalid_outputs": {
+                    "type": "integer"
+                },
+                "planned": {
+                    "type": "integer"
+                },
+                "rebound": {
+                    "type": "integer"
+                },
+                "removed": {
+                    "type": "integer"
+                },
+                "retained": {
+                    "type": "integer"
+                },
+                "rules": {
+                    "type": "integer"
+                },
+                "supplements": {
+                    "type": "integer"
+                },
+                "truncated": {
+                    "type": "integer"
+                },
+                "uncovered": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Finding": {
+            "type": "object",
+            "properties": {
+                "citations": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Citation"
+                    }
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Group": {
+            "type": "object",
+            "properties": {
+                "cases": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Case"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "topic": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.GroupPage": {
+            "type": "object",
+            "properties": {
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Group"
+                    }
+                },
+                "topics": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Topic"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Member": {
+            "type": "object",
+            "required": [
+                "case_id",
+                "suggestion_id"
+            ],
+            "properties": {
+                "case_id": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "suggestion_id": {
+                    "type": "string"
                 }
             }
         },
@@ -25940,11 +26393,40 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Proof": {
+            "type": "object",
+            "properties": {
+                "checks": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Finding"
+                    }
+                },
+                "gap": {
+                    "type": "string"
+                },
+                "outcome": {
+                    "type": "string"
+                },
+                "query": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "suggestion": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Suggestion"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_application_conflict.Scan": {
             "type": "object",
             "properties": {
                 "created_at": {
                     "type": "string"
+                },
+                "diagnostics": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Diagnostics"
                 },
                 "error": {
                     "type": "string"
@@ -25986,6 +26468,12 @@
         "github_com_Tencent_WeKnora_internal_application_conflict.Side": {
             "type": "object",
             "properties": {
+                "aliases": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "chunks": {
                     "type": "array",
                     "items": {
@@ -26007,6 +26495,9 @@
                 "field": {
                     "type": "string"
                 },
+                "general": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -26019,6 +26510,9 @@
                 "passage": {
                     "type": "string"
                 },
+                "passage_start": {
+                    "type": "integer"
+                },
                 "quote": {
                     "type": "string"
                 },
@@ -26027,6 +26521,9 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "scope": {
+                    "type": "string"
                 },
                 "slug": {
                     "type": "string"
@@ -26041,6 +26538,51 @@
                     "type": "string"
                 },
                 "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.SourcePreview": {
+            "type": "object",
+            "properties": {
+                "a": {
+                    "type": "string"
+                },
+                "b": {
+                    "type": "string"
+                },
+                "generation": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Suggestion": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "citations": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Citation"
+                    }
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "scope": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_application_conflict.Topic": {
+            "type": "object",
+            "properties": {
+                "groups": {
+                    "type": "integer"
+                },
+                "name": {
                     "type": "string"
                 }
             }
@@ -39735,6 +40277,21 @@
                 "enabled": {
                     "type": "boolean",
                     "example": false
+                }
+            }
+        },
+        "internal_handler.AdoptSuggestionsRequest": {
+            "type": "object",
+            "required": [
+                "members"
+            ],
+            "properties": {
+                "members": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Member"
+                    }
                 }
             }
         },
