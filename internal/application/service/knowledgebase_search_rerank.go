@@ -230,7 +230,7 @@ func (s *knowledgeBaseService) enrichRerankedResults(
 		return nil, err
 	}
 	for i, r := range enriched {
-		if rr, ok := rerankedByID[r.ID]; ok && rr.ContentRevision == r.ContentRevision {
+		if rr, ok := rerankedByID[r.ID]; ok && rr.ContentRevision == r.ContentRevision && rr.Content == r.Content {
 			enriched[i] = rr
 		}
 	}

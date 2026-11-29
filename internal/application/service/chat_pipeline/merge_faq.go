@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -45,7 +46,7 @@ func (p *PluginMerge) populateFAQAnswers(
 		chunkIDs = append(chunkIDs, id)
 	}
 
-	chunks, err := p.chunkRepo.ListChunksByIDOnly(ctx, chunkIDs)
+	chunks, err := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, chunkIDs)
 	if err != nil {
 		pipelineWarn(ctx, "Merge", "faq_chunk_fetch_failed", map[string]interface{}{
 			"error": err.Error(),

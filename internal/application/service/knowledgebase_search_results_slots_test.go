@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -113,4 +114,37 @@ func TestSearchResultsEnrichOnlySelectedChunks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConflictDecisionFiltersBeforeSearchSlotAndEnrichment(t *testing.T) {
+	svc, db := newKnowledgeSharedAccessService(t, nil)
+	require.NoError(t, db.AutoMigrate(&types.Chunk{}))
+	search := &knowledgeBaseService{kgRepo: svc.repo, chunkRepo: repository.NewChunkRepository(db)}
+	seedKnowledge(t, db, &types.Knowledge{ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", ParseStatus: "completed"})
+	rows := []types.Chunk{
+		{ID: "discard", ChunkType: "text", Content: "七天。"},
+		{ID: "kept", ChunkType: "text", Content: "三天。", ParentChunkID: "parent"},
+		{ID: "parent", ChunkType: "parent_text", Content: "七天。\n\n三天。"},
+	}
+	for _, c := range rows {
+		c.TenantID = 1
+		c.KnowledgeBaseID = "kb"
+		c.KnowledgeID = "doc"
+		require.NoError(t, db.Create(&c).Error)
+	}
+	item := &conflict.Case{ID: "case", KBID: "kb", Status: "keep_a", SideB: conflict.Side{Source: conflict.Source{ID: "discard", Kind: "text", Document: "doc"}, Rule: conflict.Rule{Quote: "七天。"}}}
+	require.NoError(t, db.Create(item).Error)
+	hits := []*types.IndexWithScore{{ChunkID: "discard", KnowledgeID: "doc", Score: 1}, {ChunkID: "kept", KnowledgeID: "doc", Score: .9}}
+	results, err := search.processSearchResults(newSharedAccessContext(), hits, 1, false)
+	require.NoError(t, err)
+	require.NotEmpty(t, results)
+	require.Equal(t, "kept", results[0].ID)
+	for _, r := range results {
+		require.NotContains(t, r.Content, "七天")
+		require.NotEqual(t, "discard", r.ID)
+	}
+	require.NoError(t, db.Model(item).Update("status", "pending").Error)
+	results, err = search.processSearchResults(newSharedAccessContext(), hits, 1, true)
+	require.NoError(t, err)
+	require.Equal(t, "discard", results[0].ID)
 }

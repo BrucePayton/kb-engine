@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/searchutil"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -79,9 +80,27 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 
 	// A stale index hit can refer to a removed, disabled, or unsynchronized
 	// chunk. Hydrate the bounded candidate pool before spending primary slots.
+	var kbIDs []string
+	for _, k := range knowledgeMap {
+		if k != nil && !slices.Contains(kbIDs, k.KnowledgeBaseID) {
+			kbIDs = append(kbIDs, k.KnowledgeBaseID)
+		}
+	}
+	policy, err := conflict.ForReader(ctx, s.chunkRepo, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+	redacted := map[string]bool{}
+	filter := func(chunk *types.Chunk) *types.Chunk {
+		row, changed := policy.Chunk(chunk)
+		if changed {
+			redacted[chunk.ID] = true
+		}
+		return row
+	}
 	candidateMap := make(map[string]*types.Chunk, len(allChunks))
 	for _, chunk := range allChunks {
-		candidateMap[chunk.ID] = chunk
+		candidateMap[chunk.ID] = filter(chunk)
 	}
 	selected := make([]*types.IndexWithScore, 0, min(primaryLimit, len(candidates)))
 	selectedKnowledge := make(map[string]*types.Knowledge)
@@ -116,7 +135,9 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 				logger.Warnf(ctx, "Failed to fetch some additional chunks: %v", err)
 			} else {
 				for _, chunk := range additionalChunks {
-					chunkMap[chunk.ID] = chunk
+					if row := filter(chunk); row != nil {
+						chunkMap[chunk.ID] = row
+					}
 				}
 				// Second round: only needed when image chunks are among primary
 				// results (image → text resolved above, now text → parent_text).
@@ -130,7 +151,9 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 							logger.Warnf(ctx, "Failed to fetch second-level parent chunks: %v", err)
 						} else {
 							for _, chunk := range parentChunks {
-								chunkMap[chunk.ID] = chunk
+								if row := filter(chunk); row != nil {
+									chunkMap[chunk.ID] = row
+								}
 							}
 						}
 					}
@@ -139,6 +162,9 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 		}
 	}
 
+	for id := range redacted {
+		delete(index.matchedContents, id)
+	}
 	// Build final search results
 	searchResults := s.assembleSearchResults(ctx, selected, chunkMap, selectedKnowledge, index, skipEnrichment)
 
@@ -147,6 +173,15 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 	// children without the caller-tenant filter (#3342).
 	searchutil.EnrichSearchResultsImageInfoOnly(ctx, s.chunkRepo, searchResults)
 
+	for _, r := range searchResults {
+		if !policy.Graph(r.KnowledgeBaseID, r.KnowledgeID) {
+			r.KnowledgeDescription = ""
+			r.ImageInfo = ""
+		}
+		if redacted[r.ID] {
+			r.MatchedContent = ""
+		}
+	}
 	logger.Infof(ctx, "Search results processed, total: %d", len(searchResults))
 	return searchResults, nil
 }

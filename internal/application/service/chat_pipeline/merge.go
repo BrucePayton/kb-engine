@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/searchutil"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -271,7 +272,7 @@ func (p *PluginMerge) resolveParentChunks(
 	for id := range parentIDs {
 		ids = append(ids, id)
 	}
-	parentChunks, err := p.chunkRepo.ListChunksByIDOnly(ctx, ids)
+	parentChunks, err := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, ids)
 	if err != nil {
 		pipelineWarn(ctx, "Merge", "parent_resolve_failed", map[string]interface{}{
 			"error": err.Error(),
@@ -313,7 +314,7 @@ func (p *PluginMerge) resolveParentChunks(
 			grandparentIDs = append(grandparentIDs, parent.ParentChunkID)
 		}
 		if len(grandparentIDs) > 0 {
-			grandparents, fetchErr := p.chunkRepo.ListChunksByIDOnly(ctx, grandparentIDs)
+			grandparents, fetchErr := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, grandparentIDs)
 			if fetchErr != nil {
 				pipelineWarn(ctx, "Merge", "grandparent_fetch_failed", map[string]interface{}{
 					"error": fetchErr.Error(),

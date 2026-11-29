@@ -20,6 +20,7 @@ export type LocaleDomain = (typeof LOCALE_DOMAINS)[number]
  */
 export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   // common & cross-cutting shell / onboarding / navigation
+  conflict: 'knowledge',
   common: 'common',
   error: 'common',
   general: 'common',

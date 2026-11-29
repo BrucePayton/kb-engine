@@ -44,6 +44,7 @@ import {
 import { isBatchDownloadableKnowledge } from './knowledgeDownloadFileName';
 import { waitForKnowledgeDeletion } from '@/utils/knowledgeDeletion';
 import { knowledgeSpansPayloadHasTrace } from '@/utils/knowledgeTrace';
+import KnowledgeConflicts from './components/KnowledgeConflicts.vue';
 import FAQEntryManager from './components/FAQEntryManager.vue';
 import DocumentListView from './components/DocumentListView.vue';
 import DocumentCardView from './components/DocumentCardView.vue';
@@ -97,7 +98,7 @@ const kbLoading = ref(false);
 const docListLoading = ref(true);
 const isFAQ = computed(() => (kbInfo.value?.type || '') === 'faq');
 const isWiki = computed(() => !!kbInfo.value?.indexing_strategy?.wiki_enabled);
-const validTabs = ['documents', 'wiki', 'graph', 'gallery'] as const
+const validTabs = ['documents', 'wiki', 'graph', 'gallery', 'conflicts'] as const
 type KbTab = typeof validTabs[number]
 const initTab = validTabs.includes(route.query.tab as any) ? (route.query.tab as KbTab) : 'documents'
 const activeKbTab = ref<KbTab>(initTab);
@@ -130,6 +131,7 @@ const kbViewTabs = computed(() => {
     )
   }
   tabs.push({ key: 'gallery', icon: 'image', label: t(`${w}.tabGallery`), tip: t(`${w}.tabGalleryTip`) })
+  tabs.push({ key: 'conflicts', icon: 'flag', label: t('conflict.title'), tip: t('conflict.title') })
   return tabs
 })
 const shownKbTab = computed<KbTab>(() =>
@@ -1728,6 +1730,10 @@ const openCardDetails = (item: KnowledgeCard) => {
 };
 
 // Open source document preview from WikiBrowser
+const openConflictWiki = async (slug: string) => {
+  await router.replace({ query: { ...route.query, tab: 'wiki', slug } })
+  activeKbTab.value = 'wiki'
+}
 const openSourceDoc = (knowledgeId: string) => {
   isCardDetails.value = true;
   getCardDetails({ id: knowledgeId });
@@ -2582,12 +2588,14 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
           @view-graph="onViewWikiInGraph" />
       </div>
 
+      <KnowledgeConflicts v-if="activeKbTab === 'conflicts' && kbId" :key="kbId" :kb="kbId" :editable="canManage"
+        @source="openSourceDoc" @wiki="openConflictWiki" />
       <!-- Image Gallery (4th tab) -->
       <ImageGallery v-if="activeKbTab === 'gallery' && kbId" :knowledge-base-id="kbId" :can-edit="canEdit" @open-source-doc="openSourceDoc" />
 
       <!-- wiki/graph tabs only exist on wiki KBs; a stale tab (?tab= or one
            carried over from a previous KB) falls back to documents. -->
-      <template v-if="activeKbTab === 'documents' || (!isWiki && activeKbTab !== 'gallery')">
+      <template v-if="activeKbTab === 'documents' || (!isWiki && activeKbTab !== 'gallery' && activeKbTab !== 'conflicts')">
         <div class="knowledge-main">
           <KbFolderTree v-if="showFolderTree && !folderTreeCollapsed" :tree="folderTree" :selected-path="selectedFolderPath"
             :loading="folderTreeLoading" :can-edit="canEdit" :root-label="kbInfo?.name"
@@ -2878,7 +2886,9 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
   </template>
   <template v-else>
     <div class="faq-manager-wrapper">
-      <FAQEntryManager v-if="kbId" :kb-id="kbId" />
+      <t-button variant="text" @click="activeKbTab = activeKbTab === 'conflicts' ? 'documents' : 'conflicts'">{{ activeKbTab === 'conflicts' ? 'FAQ' : t('conflict.title') }}</t-button>
+      <KnowledgeConflicts v-if="activeKbTab === 'conflicts' && kbId" :key="kbId" :kb="kbId" :editable="canManage" />
+      <FAQEntryManager v-else-if="kbId" :kb-id="kbId" />
     </div>
   </template>
 

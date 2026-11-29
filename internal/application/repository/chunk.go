@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/common"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -31,6 +32,10 @@ type chunkRepository struct {
 // NewChunkRepository creates a new chunk repository
 func NewChunkRepository(db *gorm.DB) interfaces.ChunkRepository {
 	return &chunkRepository{db: db}
+}
+
+func (r *chunkRepository) ConflictRestrictions(ctx context.Context, ids []string) (conflict.Restrictions, error) {
+	return conflict.LoadRestrictions(ctx, r.db, ids)
 }
 
 // createChunksBatchSize is the number of rows per INSERT statement. Chunk rows

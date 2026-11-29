@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	sqliteRetrieverRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/sqlite"
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
@@ -208,7 +209,7 @@ func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	require.NoError(t, db.AutoMigrate(
+	require.NoError(t, db.AutoMigrate(&conflict.Case{},
 		&types.Tenant{},
 		&types.KnowledgeBase{},
 		&types.Knowledge{},

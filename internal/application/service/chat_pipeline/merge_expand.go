@@ -3,6 +3,7 @@ package chatpipeline
 import (
 	"context"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/searchutil"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -64,7 +65,7 @@ func (p *PluginMerge) expandShortContextWithNeighbors(
 	}
 
 	chunkMap := make(map[string]*types.Chunk, len(baseIDs))
-	chunks, err := p.chunkRepo.ListChunksByIDOnly(ctx, baseIDs)
+	chunks, err := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, baseIDs)
 	if err != nil {
 		pipelineWarn(ctx, "Merge", "expand_list_base_failed", map[string]interface{}{
 			"error": err.Error(),
@@ -97,7 +98,7 @@ func (p *PluginMerge) expandShortContextWithNeighbors(
 		for id := range neighborIDsSet {
 			neighborIDs = append(neighborIDs, id)
 		}
-		neighbors, err := p.chunkRepo.ListChunksByIDOnly(ctx, neighborIDs)
+		neighbors, err := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, neighborIDs)
 		if err != nil {
 			pipelineWarn(ctx, "Merge", "expand_list_neighbor_failed", map[string]interface{}{
 				"error": err.Error(),
@@ -294,7 +295,7 @@ func (p *PluginMerge) fetchChunksIfMissing(
 		return
 	}
 
-	chunks, err := p.chunkRepo.ListChunksByIDOnly(ctx, missing)
+	chunks, err := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, missing)
 	if err != nil {
 		pipelineWarn(ctx, "Merge", "expand_fetch_missing_failed", map[string]interface{}{
 			"missing_cnt": len(missing),

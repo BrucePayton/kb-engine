@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/searchutil"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -131,7 +132,7 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 	// the lookups are not tenant scoped (as for parents, #3342). The graph
 	// namespaces come from this turn's targets, but stored graph evidence may
 	// be stale. Recheck its current document and physical tag scope below.
-	listed, err := p.chunkRepo.ListChunksByIDOnly(ctx, chunkIDs)
+	listed, err := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, chunkIDs)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to list chunks, session_id: %s, error: %v", chatManage.SessionID, err)
 		return next()

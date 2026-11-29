@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/common"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -73,6 +74,10 @@ func NewWikiPageService(
 		taskPendingRepo: taskPendingRepo,
 		redisClient:     redisClient,
 	}
+}
+
+func (s *wikiPageService) ConflictRestrictions(ctx context.Context, ids []string) (conflict.Restrictions, error) {
+	return conflict.ForReader(ctx, s.chunkRepo, ids)
 }
 
 // CreatePage creates a new wiki page

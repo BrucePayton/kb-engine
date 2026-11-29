@@ -1,0 +1,15 @@
+DROP TRIGGER conflict_chunks_insert;
+DROP TRIGGER conflict_chunks_update;
+DROP TRIGGER conflict_chunks_delete;
+DROP TRIGGER conflict_wiki_pages_insert;
+DROP TRIGGER conflict_wiki_pages_update;
+DROP TRIGGER conflict_wiki_pages_delete;
+DROP TRIGGER conflict_knowledges_insert;
+DROP TRIGGER conflict_knowledges_update;
+DROP TRIGGER conflict_knowledges_delete;
+DROP TRIGGER conflict_kb_change;
+DROP TABLE conflict_decisions;
+DROP TABLE conflict_cases;
+DROP TABLE conflict_cache;
+DROP TABLE conflict_scans;
+DROP TABLE conflict_scopes;

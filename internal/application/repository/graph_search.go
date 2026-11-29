@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
@@ -47,6 +48,17 @@ func (r *graphSearchEvidenceRepository) GetGraphSourceChunks(
 	if err != nil {
 		return nil, err
 	}
+	policy, err := conflict.LoadRestrictions(ctx, r.db, []string{kbID})
+	if err != nil {
+		return nil, err
+	}
+	kept := rows[:0]
+	for _, row := range rows {
+		if policy.Graph(kbID, row.KnowledgeID) {
+			kept = append(kept, row)
+		}
+	}
+	rows = kept
 	for i := range rows {
 		rows[i].Content, rows[i].ContentTruncated = graphSearchClip(rows[i].Content, types.GraphSearchMaxContentRunes)
 		rows[i].Title, rows[i].TitleTruncated = graphSearchClip(rows[i].Title, 512)

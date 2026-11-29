@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -733,10 +734,14 @@ func (t *QueryKnowledgeGraphTool) graphEvidenceBatch(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load graph evidence chunks: %w", err)
 	}
+	policy, err := conflict.ForReader(ctx, t.chunkRepo, []string{kbID})
+	if err != nil {
+		return nil, err
+	}
 	byID := make(map[string]*types.Chunk, len(chunks))
 	knowledgeIDs := make([]string, 0, len(chunks))
 	for _, c := range chunks {
-		if c != nil && c.KnowledgeBaseID == kbID && c.IsEnabled {
+		if c != nil && c.KnowledgeBaseID == kbID && c.IsEnabled && policy.Graph(kbID, c.KnowledgeID) {
 			byID[c.ID] = c
 			knowledgeIDs = append(knowledgeIDs, c.KnowledgeID)
 		}
@@ -785,9 +790,13 @@ func (t *QueryKnowledgeGraphTool) graphEvidenceResults(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load graph evidence content: %w", err)
 	}
+	policy, err := conflict.ForReader(ctx, t.chunkRepo, []string{kbID})
+	if err != nil {
+		return nil, err
+	}
 	byID := make(map[string]*types.Chunk, len(chunks))
 	for _, chunk := range chunks {
-		if chunk != nil && chunk.KnowledgeBaseID == kbID && chunk.IsEnabled {
+		if chunk != nil && chunk.KnowledgeBaseID == kbID && chunk.IsEnabled && policy.Graph(kbID, chunk.KnowledgeID) {
 			byID[chunk.ID] = chunk
 		}
 	}

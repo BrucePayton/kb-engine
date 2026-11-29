@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/searchutil"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -34,7 +35,7 @@ func (p *PluginMerge) attachCitationSources(ctx context.Context, results []*type
 	for id := range ids {
 		keys = append(keys, id)
 	}
-	chunks, err := p.chunkRepo.ListChunksByIDOnly(ctx, keys)
+	chunks, err := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, keys)
 	if err != nil {
 		return
 	}
@@ -53,7 +54,7 @@ func (p *PluginMerge) attachCitationSources(ctx context.Context, results []*type
 	// Image -> text -> parent_text. Fetch the intermediate text parent before
 	// collecting siblings. All IDs originate in authorized retrieval results.
 	if len(keys) > 0 {
-		ancestors, e := p.chunkRepo.ListChunksByIDOnly(ctx, keys)
+		ancestors, e := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByIDOnly, keys)
 		if e == nil {
 			for _, c := range ancestors {
 				byID[c.ID] = c
@@ -68,7 +69,7 @@ func (p *PluginMerge) attachCitationSources(ctx context.Context, results []*type
 		keys = append(keys, id)
 	}
 	if len(keys) > 0 {
-		siblings, e := p.chunkRepo.ListChunksByParentIDsOnly(ctx, keys)
+		siblings, e := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByParentIDsOnly, keys)
 		if e == nil {
 			for _, c := range siblings {
 				byID[c.ID] = c
@@ -84,7 +85,7 @@ func (p *PluginMerge) attachCitationSources(ctx context.Context, results []*type
 		}
 	}
 	if len(textIDs) > 0 {
-		images, e := p.chunkRepo.ListChunksByParentIDsOnly(ctx, textIDs)
+		images, e := conflict.EvidenceChunks(ctx, p.chunkRepo, p.chunkRepo.ListChunksByParentIDsOnly, textIDs)
 		if e == nil {
 			for _, c := range images {
 				if c.ChunkType == types.ChunkTypeImageOCR || c.ChunkType == types.ChunkTypeImageCaption {

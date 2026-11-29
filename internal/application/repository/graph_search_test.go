@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -19,7 +20,7 @@ func TestGraphSearchLiveEvidenceSQL(t *testing.T) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&types.Knowledge{}, &types.Chunk{}))
+	require.NoError(t, db.AutoMigrate(&conflict.Case{}, &types.Knowledge{}, &types.Chunk{}))
 	for _, name := range []string{
 		"live", "chunk-deleted", "doc-deleted", "chunk-disabled", "doc-disabled",
 		"deleting", "wrong-tenant", "wrong-kb", "wrong-parent", "indexing", "long",

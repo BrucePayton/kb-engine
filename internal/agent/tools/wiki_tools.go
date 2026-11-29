@@ -11,6 +11,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/searchutil"
@@ -847,6 +848,14 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 		return &types.ToolResult{Success: false, Error: "Missing 'slugs' parameter"}, nil
 	}
 
+	var allowed []string
+	for _, scope := range t.scopes {
+		allowed = append(allowed, scope.KnowledgeBaseID)
+	}
+	policy, err := conflict.ForReader(ctx, t.wikiService, allowed)
+	if err != nil {
+		return nil, err
+	}
 	var pending []pendingWikiPage
 	var errs []string
 	// Per-slug list of KB IDs where the slug was found. A slug may exist in
@@ -879,6 +888,9 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 			}
 
 			linkPage, err := t.wikiService.GetPageBySlug(ctx, kbID, s)
+			if err == nil {
+				linkPage = policy.Page(linkPage)
+			}
 			if err != nil || linkPage == nil || linkPage.Summary == "" {
 				descs = append(descs, fmt.Sprintf("[[%s]]", s))
 				continue
@@ -928,7 +940,19 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 		// without overflowing its context window — the explicit hint
 		// steers the model to wiki_search for deeper exploration.
 		if page.PageType == types.WikiPageTypeIndex {
+			restricted := len(policy[kbID]) > 0
+			if restricted {
+				resolved.body = ""
+			} // Legacy index bodies can inline unverified summaries.
 			if overview, err := t.wikiService.GetIndexView(ctx, kbID, nil, wikiIndexAgentTopK, ""); err == nil && overview != nil {
+				if restricted {
+					overview.Intro = ""
+					for i := range overview.Groups {
+						for j := range overview.Groups[i].Items {
+							overview.Groups[i].Items[j].Summary = ""
+						}
+					}
+				}
 				resolved.body = renderIndexOverviewForAgent(overview)
 				for _, group := range overview.Groups {
 					for _, item := range group.Items {
@@ -970,6 +994,9 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 					continue
 				}
 				page, err := t.wikiService.GetPageBySlug(ctx, kbID, slug)
+				if err == nil {
+					page = policy.Page(page)
+				}
 				if err != nil {
 					if !errors.Is(err, repository.ErrWikiPageNotFound) {
 						lookupFailed[slug] = true
@@ -1239,8 +1266,14 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 				searchErrors = append(searchErrors, fmt.Sprintf("Wiki search %q failed in KB %s: %v", query, kbID, err))
 				continue
 			}
+			policy, err := conflict.ForReader(ctx, t.wikiService, []string{kbID})
+			if err != nil {
+				searchErrors = append(searchErrors, err.Error())
+				continue
+			}
 			successfulSearchCalls++
 			for _, p := range pages {
+				p = policy.Page(p)
 				if p == nil || kept >= params.Limit {
 					continue
 				}
