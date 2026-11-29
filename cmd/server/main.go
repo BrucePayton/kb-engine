@@ -54,6 +54,17 @@ func main() {
 	// Dotenv loading happens after the logger package initialized, so
 	// re-apply file-based LOG_LEVEL / LOG_PATH (mirrors cmd/desktop).
 	logger.ConfigureFromEnv()
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		if len(os.Args) != 2 {
+			fmt.Fprintln(os.Stderr, "Usage: WeKnora migrate")
+			os.Exit(2)
+		}
+		if err := container.MigrateDatabase(); err != nil {
+			fmt.Fprintf(os.Stderr, "database migration failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	// Set Gin mode
 	if os.Getenv("GIN_MODE") == "release" {
 		gin.SetMode(gin.ReleaseMode)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -298,29 +299,56 @@ func recoverFromDirtyState(ctx context.Context, m *migrate.Migrate, dirtyVersion
 	return nil
 }
 
-// GetMigrationVersion returns the current migration version
+// GetMigrationVersion reads the existing history using the runtime TLS settings.
 func GetMigrationVersion() (uint, bool, error) {
-	dbURL := fmt.Sprintf(
-		"postgres://%s:%s@%s:%s/%s?sslmode=disable",
-		os.Getenv("DB_USER"),
-		os.Getenv("DB_PASSWORD"),
-		os.Getenv("DB_HOST"),
-		os.Getenv("DB_PORT"),
-		os.Getenv("DB_NAME"),
-	)
-
-	migrationsPath := "file://migrations/versioned"
-
-	m, err := migrate.New(migrationsPath, dbURL)
-	if err != nil {
-		return 0, false, fmt.Errorf("failed to create migrate instance: %w", err)
-	}
-	defer m.Close()
-
-	version, dirty, err := m.Version()
+	dsn, err := PostgresDSN(true)
 	if err != nil {
 		return 0, false, err
 	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return 0, false, err
+	}
+	defer db.Close()
+	return readMigrationVersion(context.Background(), db)
+}
 
-	return version, dirty, nil
+func readMigrationVersion(ctx context.Context, db *sql.DB) (uint, bool, error) {
+	var version uint
+	var dirty bool
+	err := db.QueryRowContext(ctx, "SELECT version, dirty FROM schema_migrations").Scan(&version, &dirty)
+	return version, dirty, err
+}
+
+// RequireCurrentSchema compares the packaged migrations with the existing history.
+// This uses SELECT and does not create the schema history table.
+func RequireCurrentSchema(ctx context.Context, db *sql.DB, directory string) error {
+	files, err := os.ReadDir(directory)
+	if err != nil {
+		return fmt.Errorf("load packaged migrations: %w", err)
+	}
+	var expected uint64
+	for _, file := range files {
+		if file.IsDir() || !strings.HasSuffix(file.Name(), ".up.sql") {
+			continue
+		}
+		prefix, _, _ := strings.Cut(file.Name(), "_")
+		number, err := strconv.ParseUint(prefix, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid migration filename: %s", file.Name())
+		}
+		expected = max(expected, number)
+	}
+	if expected == 0 {
+		return fmt.Errorf("no versioned migrations packaged in %s", directory)
+	}
+	version, dirty, err := readMigrationVersion(ctx, db)
+	if err != nil {
+		return fmt.Errorf("read database migration state: %w", err)
+	}
+	setMigrationState(version, dirty, "", true)
+	if uint64(version) != expected || dirty {
+		return fmt.Errorf("database schema must match packaged version %d (found %d, dirty=%t)", expected, version, dirty)
+	}
+	return nil
 }

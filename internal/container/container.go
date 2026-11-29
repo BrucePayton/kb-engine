@@ -11,7 +11,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1023,54 +1022,45 @@ func initRedisClient() (*redis.Client, error) {
 // Returns:
 //   - Configured database connection
 //   - Error if connection fails
-func initDatabase(cfg *config.Config) (*gorm.DB, error) {
+func initDatabase(_ *config.Config) (*gorm.DB, error) {
+	return openDatabase(false)
+}
+
+// MigrateDatabase applies the packaged schema and its data migrations before serving traffic.
+func MigrateDatabase() error {
+	db, err := openDatabase(true)
+	if err != nil {
+		return err
+	}
+	connection, err := db.DB()
+	if err != nil {
+		return err
+	}
+	return connection.Close()
+}
+
+func openDatabase(migrationOnly bool) (*gorm.DB, error) {
+	strictRuntime := os.Getenv("DB_REQUIRE_CURRENT_SCHEMA") == "true"
+	autoMigrate := os.Getenv("AUTO_MIGRATE") != "false"
+	if strictRuntime && autoMigrate && !migrationOnly {
+		return nil, fmt.Errorf("DB_REQUIRE_CURRENT_SCHEMA=true requires AUTO_MIGRATE=false")
+	}
+
 	var dialector gorm.Dialector
 	var migrateDSN string
 	var sqliteDBPath string
+	migrationsDirectory := "migrations/versioned"
 	switch os.Getenv("DB_DRIVER") {
 	case "postgres":
-		// DSN for GORM (key-value format)
-		gormDSN := fmt.Sprintf(
-			"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s TimeZone=UTC",
-			os.Getenv("DB_HOST"),
-			os.Getenv("DB_PORT"),
-			os.Getenv("DB_USER"),
-			os.Getenv("DB_PASSWORD"),
-			os.Getenv("DB_NAME"),
-			"disable",
-		)
-		dialector = postgres.Open(gormDSN)
-
-		// DSN for golang-migrate (URL format)
-		// URL-encode password to handle special characters like !@#
-		dbPassword := os.Getenv("DB_PASSWORD")
-		encodedPassword := url.QueryEscape(dbPassword)
-
-		// Check if postgres is in RETRIEVE_DRIVER to determine skip_embedding
-		retrieveDriver := strings.Split(os.Getenv("RETRIEVE_DRIVER"), ",")
-		skipEmbedding := "true"
-		if slices.Contains(retrieveDriver, "postgres") {
-			skipEmbedding = "false"
+		runtimeDSN, err := database.PostgresDSN(false)
+		if err != nil {
+			return nil, err
 		}
-		logger.Infof(context.Background(), "Skip embedding: %s", skipEmbedding)
-
-		migrateDSN = fmt.Sprintf(
-			"postgres://%s:%s@%s:%s/%s?sslmode=disable&options=-c%%20app.skip_embedding=%s",
-			os.Getenv("DB_USER"),
-			encodedPassword, // Use encoded password
-			os.Getenv("DB_HOST"),
-			os.Getenv("DB_PORT"),
-			os.Getenv("DB_NAME"),
-			skipEmbedding,
-		)
-
-		// Debug log (don't log password)
-		logger.Infof(context.Background(), "DB Config: user=%s host=%s port=%s dbname=%s",
-			os.Getenv("DB_USER"),
-			os.Getenv("DB_HOST"),
-			os.Getenv("DB_PORT"),
-			os.Getenv("DB_NAME"),
-		)
+		migrateDSN, err = database.PostgresDSN(true)
+		if err != nil {
+			return nil, err
+		}
+		dialector = postgres.Open(runtimeDSN)
 	case "sqlite":
 		dbPath := os.Getenv("DB_PATH")
 		if dbPath == "" {
@@ -1085,6 +1075,7 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 		dsn := dbPath + "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on"
 		dialector = sqlite.Open(dsn)
 		sqliteDBPath = dbPath
+		migrationsDirectory = "migrations/sqlite"
 		migrateDSN = "sqlite3://" + dbPath
 		logger.Infof(context.Background(), "DB Config: driver=sqlite path=%s", dbPath)
 	default:
@@ -1112,12 +1103,13 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 				"(see vectorStoreService.isPostgres for impact)", name)
 	}
 
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
 	if os.Getenv("DB_DRIVER") == "sqlite" {
-		sqlDB, err := db.DB()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
-		}
 		if err := sqlDB.Ping(); err != nil {
+			sqlDB.Close()
 			return nil, fmt.Errorf("failed to ping SQLite database: %w", err)
 		}
 	}
@@ -1125,10 +1117,10 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 	// Run database migrations automatically (optional, can be disabled via env var)
 	// To disable auto-migration, set AUTO_MIGRATE=false
 	// To enable auto-recovery from dirty state, set AUTO_RECOVER_DIRTY=true
-	if os.Getenv("AUTO_MIGRATE") != "false" {
+	if autoMigrate || migrationOnly {
 		logger.Infof(context.Background(), "Running database migrations...")
 
-		autoRecover := os.Getenv("AUTO_RECOVER_DIRTY") != "false"
+		autoRecover := !migrationOnly && os.Getenv("AUTO_RECOVER_DIRTY") != "false"
 		migrationOpts := database.MigrationOptions{
 			AutoRecoverDirty: autoRecover,
 			SQLiteDBPath:     sqliteDBPath,
@@ -1137,6 +1129,10 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 		// Run base migrations (all versioned migrations including embeddings)
 		// The embeddings migration will be conditionally executed based on skip_embedding parameter in DSN
 		if err := database.RunMigrationsWithOptions(migrateDSN, migrationOpts); err != nil {
+			if migrationOnly {
+				sqlDB.Close()
+				return nil, err
+			}
 			// Log warning but don't fail startup - migrations might be handled externally
 			logger.Warnf(context.Background(), "Database migration failed: %v", err)
 			logger.Warnf(
@@ -1162,10 +1158,13 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 		logger.Infof(context.Background(), "Auto-migration is disabled (AUTO_MIGRATE=false)")
 	}
 
-	// Get underlying SQL DB object
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, err
+	if strictRuntime || migrationOnly {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := database.RequireCurrentSchema(ctx, sqlDB, migrationsDirectory); err != nil {
+			sqlDB.Close()
+			return nil, err
+		}
 	}
 
 	// Configure connection pool parameters
