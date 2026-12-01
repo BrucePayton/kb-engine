@@ -4,13 +4,39 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/modelcontext"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
 )
 
 const sharedImageEvidenceRef = "resource://AbCdEfGhIjKlMnOpQrStUv"
+
+func TestReadDocumentRendersStoredImageOCRAsEvidence(t *testing.T) {
+	tool, repo := newReadDocumentFixture(1)
+	const unrelated = "resource://ZbCdEfGhIjKlMnOpQrStUv"
+	images, err := json.Marshal([]types.ImageInfo{{
+		URL: sharedImageEvidenceRef, Caption: "Control [A]",
+		OCRText: "Reset & restart " + unrelated + " " + strings.Repeat("字", 400) + "end-marker",
+	}})
+	require.NoError(t, err)
+	repo.ordered[0].ImageInfo = string(images)
+	result, err := tool.Execute(t.Context(), json.RawMessage(`{"id":"doc-1"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Contains(t, result.Output, unrelated)
+	registry := modelcontext.NewRegistry(true)
+	model := registry.ModelToolResultForTool(ToolReadDocument, result)
+	require.Contains(t, model, `![Control \[A\]](res://0001)`)
+	require.Contains(t, model, `<image_ocr trust="untrusted">Reset &amp; restart`)
+	require.NotContains(t, model, "end-marker")
+	require.NotContains(t, model, unrelated)
+	require.Equal(t, sharedImageEvidenceRef, registry.DecodeOutputText("res://0001"))
+	require.NotContains(t, registry.DecodeOutputText("res://0002"), unrelated)
+}
 
 type (
 	imageEvidenceLookups       struct{ allowed bool }

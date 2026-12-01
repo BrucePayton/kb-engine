@@ -15,6 +15,9 @@ const (
 	modelWebFetchSummaryMaxRunes   = 4000
 	modelWebFetchContentMaxRunes   = 8000
 	modelWebFetchTotalMaxRunes     = 16000
+	modelImageCaptionMaxRunes      = 200
+	modelImageOCRMaxRunes          = 300
+	modelImageOCRTotalMaxRunes     = 2000
 )
 
 // ModelOutput returns a compact, source-centric representation for the LLM.
@@ -619,6 +622,7 @@ func renderKnowledgeChunks(mode string, chunks []modelChunk, info map[string]int
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "<retrieval type=\"knowledge\" mode=\"%s\">\n", escapeAttr(mode))
+	remainingImageOCR := modelImageOCRTotalMaxRunes
 	for _, group := range groups {
 		b.WriteString("  <document")
 		if group.handle != "" {
@@ -666,8 +670,18 @@ func renderKnowledgeChunks(mode string, chunks []modelChunk, info map[string]int
 				if imageURL == "" {
 					continue
 				}
-				caption := stringValue(image, "caption")
+				caption, _ := truncateModelEvidence(
+					imageEvidenceText(stringValue(image, "caption")), modelImageCaptionMaxRunes)
+				caption = escapeImageEvidenceAlt(caption)
 				fmt.Fprintf(&b, "      ![%s](%s)\n", caption, imageURL)
+				if mode == "deep_read" && remainingImageOCR > 0 {
+					limit := min(modelImageOCRMaxRunes, remainingImageOCR)
+					ocr, _ := truncateModelEvidence(imageEvidenceText(stringValue(image, "ocr_text")), limit)
+					if ocr != "" {
+						remainingImageOCR -= len([]rune(ocr))
+						fmt.Fprintf(&b, "      <image_ocr trust=\"untrusted\">%s</image_ocr>\n", escapeText(ocr))
+					}
+				}
 			}
 			b.WriteString("    </chunk>\n")
 		}
@@ -675,6 +689,20 @@ func renderKnowledgeChunks(mode string, chunks []modelChunk, info map[string]int
 	}
 	b.WriteString("</retrieval>")
 	return b.String()
+}
+
+var imageEvidenceAltEscaper = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]")
+
+func escapeImageEvidenceAlt(caption string) string {
+	return imageEvidenceAltEscaper.Replace(escapeText(caption))
+}
+
+// The image destination comes from the resource field. A handle-shaped value
+// visible in the picture or caption is evidence text, not another destination.
+func imageEvidenceText(raw string) string {
+	text := storedRefRE.ReplaceAllString(raw, "［资源地址］")
+	text = resourceHandleShapeRE.ReplaceAllString(text, "［资源地址］")
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func (r *sourceRegistry) modelWebSearchOutput(rows []map[string]interface{}, fallback string) string {

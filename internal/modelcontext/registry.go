@@ -311,6 +311,16 @@ func (r *Registry) ModelToolResultForTool(toolName string, result *types.ToolRes
 		}
 		return failedToolModelText(result.Output, result.Error) + outputFilesPrompt(result)
 	}
+	// A structured read registers its returned chunks and image destinations.
+	// Its raw transcript repeats untrusted OCR and captions, whose tag-shaped
+	// text must never register extra sources. A legacy result without a
+	// structured view falls through to the normal raw-output codec below.
+	if toolName == "read_document" && result.Success &&
+		stringValue(result.Data, "display_type") == "knowledge_chunks_list" {
+		if rendered := r.sources.modelKnowledgeChunksOutput(result.Data, ""); rendered != "" {
+			return r.sources.CompactKnownText(r.resources.EncodeText(rendered)) + outputFilesPrompt(result)
+		}
+	}
 	// Protect durable resources and UUID-bearing summary slugs before the
 	// source codec sees any embedded document IDs. Encode once more afterwards
 	// for resource references rendered from structured ToolResult.Data.
