@@ -1,6 +1,35 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { parse } from '@vue/compiler-sfc'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { createI18n, useI18n } from 'vue-i18n'
+import knowledge from '../../../i18n/locales/en-US/knowledge'
 import { fixture, flush } from '../../../test-utils/vueFixture'
+
+test('evidence review renders a scored case including zero and accepts legacy cases', async () => {
+  const source = readFileSync(new URL('./KnowledgeConflicts.vue', import.meta.url), 'utf8')
+  const proofTemplate = parse(source).descriptor.template!.content.match(/<details v-if="item\.details\?\.proof\?\.checks">[\s\S]*?<\/details>/)?.[0]
+  assert.ok(proofTemplate)
+  for (const confidence of [undefined, { score: 0, reason: 'Uncertain scope' }, { score: .853, reason: 'Explicit clauses' }]) {
+    const app = createSSRApp({
+      template: proofTemplate,
+      setup() {
+        const { t, n } = useI18n()
+        return { t, n, item: { details: { proof: { confidence, checks: {} } } } }
+      },
+    })
+    app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': knowledge } }))
+    const html = await renderToString(app)
+    if (confidence) {
+      assert.ok(html.includes(confidence.score === 0 ? 'Model confidence 0%' : 'Model confidence 85.3%'))
+      assert.ok(html.includes(confidence.reason))
+    } else {
+      assert.ok(!html.includes('Model confidence'))
+    }
+  }
+})
 
 test('a late response from an older scan refresh cannot replace the latest decisions', async t => {
   const f = fixture(t)

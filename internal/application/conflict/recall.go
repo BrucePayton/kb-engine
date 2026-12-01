@@ -19,11 +19,14 @@ var entityCode = regexp.MustCompile(`(?i)\b[a-z]{1,12}[-_ ]?[0-9]{1,10}\b`)
 
 type cue struct{ kind, value string }
 
-func recallKeys(s Side) []cue {
-	keys := map[cue]bool{}
+// Measurement cues carry the value in base units. Other cues only need a posting key.
+type recallCues map[cue]string
+
+func recallKeys(s Side) recallCues {
+	keys := recallCues{}
 	add := func(kind, value string) {
 		if v := canonical(value); v != "" {
-			keys[cue{kind, v}] = true
+			keys[cue{kind, v}] = ""
 		}
 	}
 	for _, name := range append(slices.Clone(s.Aliases), s.Subject) {
@@ -33,7 +36,7 @@ func recallKeys(s Side) []cue {
 	add("scope", s.Scope)
 	raw := norm.NFKC.String(s.Quote)
 	for _, m := range numericUnit.FindAllStringSubmatch(raw, -1) {
-		keys[cue{"unit", strings.ToLower(m[1])}] = true
+		keys[cue{"unit", strings.ToLower(m[1])}] = ""
 	}
 	for _, m := range entityCode.FindAllString(raw, -1) {
 		add("code", strings.ReplaceAll(m, "-", ""))
@@ -51,11 +54,8 @@ func recallKeys(s Side) []cue {
 			add("fragment", word)
 		}
 	}
-	out := make([]cue, 0, len(keys))
-	for k := range keys {
-		out = append(out, k)
-	}
-	return out
+	addMeasurementCues(keys, s.Field, raw)
+	return keys
 }
 
 type candidate struct {
@@ -65,15 +65,23 @@ type candidate struct {
 
 const candidateLimit = 64
 
-func candidatesFor(i int, rules []Side, cues [][]cue, buckets map[cue][]int, changed []bool, ids []string) ([]candidate, int) {
+func candidatesFor(
+	i int, rules []Side, cues []recallCues, buckets map[cue][]int, changed []bool, ids []string,
+) ([]candidate, int) {
 	hits := map[int]map[string]int{}
-	for _, c := range cues[i] {
+	for c, quantity := range cues[i] {
 		list := buckets[c]
 		if c.kind == "fragment" && len(list) > max(12, len(rules)/8) {
 			continue
 		}
+		if c.kind == "measurement" && len(list) > 128 {
+			continue
+		}
 		for _, n := range list {
 			if n == i || (changed[n] && n > i) {
+				continue
+			}
+			if c.kind == "measurement" && (rules[i].Document == rules[n].Document || quantity == cues[n][c]) {
 				continue
 			}
 			if c.kind == "scope" && !rules[i].General && !rules[n].General {
@@ -86,7 +94,9 @@ func candidatesFor(i int, rules []Side, cues [][]cue, buckets map[cue][]int, cha
 		}
 	}
 	out := make([]candidate, 0, len(hits))
-	weights := map[string]int{"entity": 16, "field": 12, "code": 10, "scope": 8, "unit": 3, "fragment": 1}
+	weights := map[string]int{
+		"entity": 16, "field": 12, "code": 10, "scope": 8, "measurement": 4, "unit": 3, "fragment": 1,
+	}
 	for n, h := range hits {
 		c := candidate{index: n}
 		for kind, v := range h {

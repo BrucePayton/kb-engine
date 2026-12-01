@@ -7,7 +7,7 @@ import { get } from '@/utils/request'
 
 const props = defineProps<{ kb: string; editable: boolean }>()
 const emit = defineEmits<{ source: [id: string]; wiki: [slug: string] }>()
-const { t } = useI18n()
+const { t, n } = useI18n()
 const data = ref<Awaited<ReturnType<typeof conflicts>>['data']>()
 const historyRows = ref<Awaited<ReturnType<typeof history>>['data']>()
 const faq = ref<{ standard_question: string; answers: string[] }>()
@@ -110,6 +110,10 @@ onUnmounted(() => { mounted = false; clearTimeout(timer) })
       </div>
       <details v-if="item.details?.proof?.checks">
         <summary>{{ t('conflict.proof') }}</summary>
+        <p v-if="item.details.proof.confidence">
+          {{ t('conflict.modelConfidence', { score: n(item.details.proof.confidence.score, { style: 'percent', maximumFractionDigits: 1 }) }) }}
+          · {{ item.details.proof.confidence.reason }}
+        </p>
         <div v-for="(finding, key) in item.details.proof.checks" :key="key">
           <strong>{{ t('conflict.' + key) }}</strong> · {{ finding.reason }}
           <blockquote v-for="cite in finding.citations" :key="cite.evidence + cite.start">{{ cite.evidence.startsWith('a/') ? 'A' : 'B' }} · {{ cite.quote }} <small>({{ cite.start }}–{{ cite.end }})</small></blockquote>

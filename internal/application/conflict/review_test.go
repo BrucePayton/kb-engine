@@ -180,10 +180,10 @@ func TestAliasScopeAndNumericRecall(t *testing.T) {
 	a.Scope = "门店"
 	b.Scope = "门店"
 	a.General = true
-	cues := [][]cue{recallKeys(a), recallKeys(b)}
+	cues := []recallCues{recallKeys(a), recallKeys(b)}
 	buckets := map[cue][]int{}
 	for i, keys := range cues {
-		for _, k := range keys {
+		for k := range keys {
 			buckets[k] = append(buckets[k], i)
 		}
 	}

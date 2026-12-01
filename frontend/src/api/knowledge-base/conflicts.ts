@@ -18,7 +18,11 @@ interface Finding { state: string; reason: string; citations: Citation[] }
 interface Suggestion { action: ConflictAction; reason: string; scope: string; citations: Citation[] }
 export interface ConflictGroup { id: string; topic: string; cases: ConflictCase[] }
 export interface ConflictCase {
-  details?: { proof?: { checks?: Record<string, Finding>; suggestion?: Suggestion }; recall?: string[]; reconciliation?: string }
+  details?: {
+    proof?: { checks?: Record<string, Finding>; suggestion?: Suggestion; confidence?: { score: number; reason: string } }
+    recall?: string[]
+    reconciliation?: string
+  }
   group_id: string
   suggestion_id?: string
   id: string

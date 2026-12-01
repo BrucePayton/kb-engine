@@ -2,6 +2,7 @@ package conflict
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -30,6 +31,10 @@ type Suggestion struct {
 	Scope     string     `json:"scope"`
 	Citations []Citation `json:"citations"`
 }
+type ModelConfidence struct {
+	Score  float64 `json:"score"`
+	Reason string  `json:"reason"`
+}
 type Proof struct {
 	Gap        string             `json:"gap,omitempty"`
 	Outcome    string             `json:"outcome"`
@@ -37,7 +42,33 @@ type Proof struct {
 	Reason     string             `json:"reason"`
 	Query      string             `json:"query,omitempty"`
 	Suggestion *Suggestion        `json:"suggestion,omitempty"`
+	Confidence *ModelConfidence   `json:"confidence,omitempty"`
 }
+
+// A malformed optional score must not invalidate the model's evidence checks.
+func (p *Proof) UnmarshalJSON(data []byte) error {
+	type fields Proof
+	var value struct {
+		fields
+		Confidence json.RawMessage `json:"confidence"`
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*p = Proof(value.fields)
+	var score struct {
+		Score  *float64 `json:"score"`
+		Reason string   `json:"reason"`
+	}
+	if len(value.Confidence) > 0 && json.Unmarshal(value.Confidence, &score) == nil && score.Score != nil {
+		reason := strings.TrimSpace(score.Reason)
+		if *score.Score >= 0 && *score.Score <= 1 && reason != "" {
+			p.Confidence = &ModelConfidence{Score: *score.Score, Reason: reason}
+		}
+	}
+	return nil
+}
+
 type verdict struct {
 	Confirmed  bool
 	Reason     string
@@ -161,6 +192,11 @@ func catalog(blocks []evidenceBlock) []evidenceBlock {
 
 const proofPrompt = `Judge only the specific rule_a and rule_b. Use the supplied original-source blocks. Check identity (same governed entity), field_dependency (same decision field or a proven dependency), condition_overlap, incompatible_outcomes (after accounting for priority and exceptions), and context_complete (definitions, scope, dates and exceptions sufficient for the comparison). Each check must state "yes", "no" or "unknown". For each decisive check cite original block IDs on BOTH sides. Choose one or more actual IDs per side. Cite the condition and outcome clauses themselves, with their definitions and headers when needed. The server resolves IDs to exact quotations. A single disproven substantive check suffices for exclusion. Confirmation requires all five supported. Never infer an exception solely from the two documents disagreeing. If evidence is incomplete supply brief literal search terms in query. Use this JSON form: {"checks":{"identity":{"state":"yes","reason":"...","citations":[{"evidence":"a/0"},{"evidence":"b/1"}]}},"reason":"...","query":"","suggestion":null}. Supply each applicable named check using this same structure and the actual IDs in the input. An optional suggestion {"action":"keep_a" or "keep_b","reason":"...","scope":"...","citations":[...]} requires an explicit source-grounded basis for preferring a side. Use the evidence language for explanations.`
 
+const confidencePrompt = `
+After completing the evidence checks, optionally include
+"confidence":{"score":<number from 0 to 1>,"reason":"<brief evidence-based rationale>"}.
+Score your confidence that the two rules cannot both be followed in the same situation. Omit it when unavailable.`
+
 func verifyCitations(refs []Citation, blocks []evidenceBlock) bool {
 	var a, b bool
 	for i, r := range refs {
@@ -216,11 +252,13 @@ func validateProof(p *Proof, blocks []evidenceBlock) {
 func judge(ctx context.Context, m chat.Chat, a, b Side, docs snapshot) (verdict, error) {
 	blocks := []evidenceBlock{{"a/0", a.ID, a.Version, a.PassageStart, a.Passage}, {"b/1", b.ID, b.Version, b.PassageStart, b.Passage}}
 	round := 0
+	var assessment *ModelConfidence
 	for _, stage := range []string{"assess", "review"} {
 		for {
 			var p Proof
 			spans := catalog(blocks)
-			err := ask(ctx, m, stage, "Independently examine the evidence. "+proofPrompt, map[string]any{"rule_a": a.Rule, "rule_b": b.Rule, "blocks": spans}, &p)
+			input := map[string]any{"rule_a": a.Rule, "rule_b": b.Rule, "blocks": spans}
+			err := ask(ctx, m, stage, "Independently examine the evidence. "+proofPrompt+confidencePrompt, input, &p)
 			if err != nil {
 				return verdict{}, err
 			}
@@ -239,9 +277,19 @@ func judge(ctx context.Context, m chat.Chat, a, b Side, docs snapshot) (verdict,
 					continue
 				}
 			}
-			if p.Outcome != "confirmed" || stage == "review" {
-				return verdict{p.Outcome == "confirmed", p.Reason, p, round}, nil
+			if p.Outcome != "confirmed" {
+				p.Confidence = nil
+				return verdict{false, p.Reason, p, round}, nil
 			}
+			if stage == "review" {
+				if assessment == nil || p.Confidence == nil {
+					p.Confidence = nil
+				} else if assessment.Score <= p.Confidence.Score {
+					p.Confidence = assessment
+				}
+				return verdict{true, p.Reason, p, round}, nil
+			}
+			assessment = p.Confidence
 			break
 		}
 	}

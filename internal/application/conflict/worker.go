@@ -345,10 +345,11 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 	}
 	keys := make([]string, len(rules))
 	baseline := make(map[string]string, len(rules))
+	proofVersions := make(map[string]string, len(rules))
 	stableSources := map[string]Side{}
 	changed := make([]bool, len(rules))
 	buckets := map[cue][]int{}
-	cues := make([][]cue, len(rules))
+	cues := make([]recallCues, len(rules))
 	result.docs.sort()
 	versions := map[string]string{}
 	for key, parts := range result.docs {
@@ -372,15 +373,22 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 		}
 		keys[i] = key
 		// Wiki provenance affects whether two rules are independent evidence.
-		baseline[key] = digest("comparison-v6", versions[documentKey(r.Source)], k.SummaryModelID, r.Subject, r.Field,
-			r.Condition, r.Conclusion, r.Title, strings.Join(r.Refs, "/"), strings.Join(r.Chunks, "/"))
+		proofVersions[key] = digest("comparison-v6", versions[documentKey(r.Source)], k.SummaryModelID,
+			r.Subject, r.Field, r.Condition, r.Conclusion, r.Title, strings.Join(r.Refs, "/"), strings.Join(r.Chunks, "/"))
+		baseline[key] = proofVersions[key]
+		cues[i] = recallKeys(r)
+		var hasMeasurement bool
+		for bucket := range cues[i] {
+			buckets[bucket] = append(buckets[bucket], i)
+			hasMeasurement = hasMeasurement || bucket.kind == "measurement"
+		}
+		// Rescan numeric rules from older baselines while reusing judgments about unchanged evidence.
+		if hasMeasurement {
+			baseline[key] = "measurement-v1/" + proofVersions[key]
+		}
 		changed[i] = baseline[key] != previous[key]
 		if !changed[i] {
 			stableSources[key] = r
-		}
-		cues[i] = recallKeys(r)
-		for _, bucket := range cues[i] {
-			buckets[bucket] = append(buckets[bucket], i)
 		}
 	}
 	result.baseline = baseline
@@ -453,7 +461,10 @@ func (s *Service) detect(ctx context.Context, k types.KnowledgeBase, run Scan) (
 				return err
 			}
 			var err error
-			p.proof, err = cached(db.WithContext(workCtx), k.ID, digest("proof-v5", p.id, baseline[p.ak], baseline[p.bk]), func() (verdict, error) { return judge(workCtx, model, p.a, p.b, result.docs) })
+			cacheKey := digest("proof-v5", p.id, proofVersions[p.ak], proofVersions[p.bk])
+			p.proof, err = cached(db.WithContext(workCtx), k.ID, cacheKey, func() (verdict, error) {
+				return judge(workCtx, model, p.a, p.b, result.docs)
+			})
 			if errors.Is(err, errInvalidResponse) {
 				p.proof = verdict{Reason: "模型复核结果未通过格式校验", Proof: Proof{Outcome: "insufficient", Gap: "invalid_output", Reason: "模型复核结果未通过格式校验"}}
 				return nil
