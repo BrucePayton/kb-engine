@@ -134,7 +134,7 @@ func TestValidateAPIBaseURL(t *testing.T) {
 // Chinese copy.
 func TestBuildStreamingCardJSON_PlaceholderFollowsRegion(t *testing.T) {
 	for _, region := range []Region{RegionFeishu, RegionLark} {
-		raw := buildStreamingCardJSON(region)
+		raw := buildStreamingCardJSON(region, "")
 
 		var card struct {
 			Config struct {
@@ -175,5 +175,30 @@ func TestBuildStreamingCardJSON_PlaceholderFollowsRegion(t *testing.T) {
 	// Guard the point of the whole exercise: the copy actually differs.
 	if RegionFeishu.ThinkingText == RegionLark.ThinkingText {
 		t.Error("Feishu and Lark share ThinkingText; Lark users would see Chinese copy")
+	}
+}
+
+func TestBuildStreamingCardJSON_AgentTitle(t *testing.T) {
+	for _, tt := range []struct {
+		region      Region
+		title, want string
+	}{
+		{RegionFeishu, "  客服 <一组>  ", "客服 <一组>"},
+		{RegionLark, "Research & Support", "Research & Support"},
+		{RegionFeishu, "  ", "WeKnora"},
+	} {
+		t.Run(tt.region.Label+"/"+tt.want, func(t *testing.T) {
+			var card struct {
+				Header struct {
+					Title struct{ Tag, Content string }
+				}
+			}
+			if err := json.Unmarshal([]byte(buildStreamingCardJSON(tt.region, tt.title)), &card); err != nil {
+				t.Fatal(err)
+			}
+			if card.Header.Title.Tag != "plain_text" || card.Header.Title.Content != tt.want {
+				t.Errorf("unexpected card title %+v, want plain text %q", card.Header.Title, tt.want)
+			}
+		})
 	}
 }

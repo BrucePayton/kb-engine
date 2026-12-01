@@ -7,6 +7,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type answerTitleKey struct{}
+
+// AnswerTitleFromContext returns the channel's resolved agent name for answer cards.
+func AnswerTitleFromContext(ctx context.Context) string {
+	title, _ := ctx.Value(answerTitleKey{}).(string)
+	return title
+}
+
 // Platform identifies an IM platform.
 type Platform string
 

@@ -1808,8 +1808,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		agent, err := s.agentService.GetAgentByID(sessionCtx, agentID)
 		if err != nil {
 			logger.Warnf(ctx, "[IM] Failed to get agent %s: %v, using default", agentID, err)
-		} else {
+		} else if agent != nil {
 			customAgent = agent
+			sessionCtx = context.WithValue(sessionCtx, answerTitleKey{}, agent.Name)
 		}
 	}
 

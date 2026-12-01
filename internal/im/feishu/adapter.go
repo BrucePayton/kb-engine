@@ -921,7 +921,11 @@ func cardSummaryPreview(content string) string {
 // buildStreamingCardJSON builds a Card JSON 2.0 with streaming_mode enabled.
 // The placeholder text follows the region so Lark users see English rather than
 // the Chinese wording Feishu users expect.
-func buildStreamingCardJSON(region Region) string {
+func buildStreamingCardJSON(region Region, title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "WeKnora"
+	}
 	card := map[string]interface{}{
 		"schema": "2.0",
 		"config": map[string]interface{}{
@@ -930,7 +934,7 @@ func buildStreamingCardJSON(region Region) string {
 		},
 		"header": map[string]interface{}{
 			"template": "blue",
-			"title":    map[string]string{"tag": "plain_text", "content": "WeKnora"},
+			"title":    map[string]string{"tag": "plain_text", "content": title},
 		},
 		"body": map[string]interface{}{
 			"elements": []map[string]interface{}{
@@ -955,7 +959,7 @@ func (a *Adapter) StartStream(ctx context.Context, incoming *im.IncomingMessage)
 	}
 
 	// 1. Create card entity via CardKit API
-	cardJSON := buildStreamingCardJSON(a.region)
+	cardJSON := buildStreamingCardJSON(a.region, im.AnswerTitleFromContext(ctx))
 	cardID, err := a.cardkitCreate(ctx, accessToken, cardJSON)
 	if err != nil {
 		return "", fmt.Errorf("create card: %w", err)
