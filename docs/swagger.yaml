@@ -242,6 +242,13 @@ definitions:
     - case_id
     - suggestion_id
     type: object
+  github_com_Tencent_WeKnora_internal_application_conflict.ModelConfidence:
+    properties:
+      reason:
+        type: string
+      score:
+        type: number
+    type: object
   github_com_Tencent_WeKnora_internal_application_conflict.Overview:
     properties:
       cases:
@@ -263,6 +270,8 @@ definitions:
         additionalProperties:
           $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Finding'
         type: object
+      confidence:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.ModelConfidence'
       gap:
         type: string
       outcome:

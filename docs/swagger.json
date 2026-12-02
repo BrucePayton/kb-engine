@@ -26370,6 +26370,17 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_application_conflict.ModelConfidence": {
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_application_conflict.Overview": {
             "type": "object",
             "properties": {
@@ -26401,6 +26412,9 @@
                     "additionalProperties": {
                         "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.Finding"
                     }
+                },
+                "confidence": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_conflict.ModelConfidence"
                 },
                 "gap": {
                     "type": "string"
