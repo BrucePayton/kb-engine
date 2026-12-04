@@ -20,13 +20,13 @@ WeKnora 使用版本化迁移维护数据库结构，PostgreSQL 与 SQLite 分�
 
 ```text
 migrations/
-├── versioned/     # PostgreSQL/ParadeDB 版本化迁移：000000-000141 共 142 版（284 个 .up/.down.sql 文件）
+├── versioned/     # PostgreSQL/ParadeDB 版本化迁移：000000-000142 共 143 版（286 个 .up/.down.sql 文件）
 ├── sqlite/        # SQLite 迁移：000000_init（压平的全量 schema）+ 000001-000056 增量版本
 ├── paradedb/      # ParadeDB 附加脚本：00-init-db.sql、01-migrate-to-paradedb.sql（存量库切换）
 └── mysql/         # 00-init-db.sql，遗留的一次性 MySQL 建表脚本（未接入代码）
 ```
 
-- PostgreSQL 的 `versioned/` 从 `000000_init` 到 `000141_conflict_proofs`；
+- PostgreSQL 的 `versioned/` 从 `000000_init` 到 `000142_agent_prompts_principal_width`；
 - `sqlite/` 以 `000000_init` 作为压平后的全量初始化（JSONB→TEXT、SERIAL→AUTOINCREMENT 等方言差异已适配），其后追加增量版本（当前到 `000056_conflict_proofs`），同样由 golang-migrate 顺序执行；
 - `uuid-ossp`、`vector`、`pg_trgm`、`pg_search` 等扩展由 `versioned/` 迁移自行创建（000000、000002）；BM25 索引使用中文 Lindera 分词器建在 `embeddings.content` 上；
 - `paradedb/00-init-db.sql` 除扩展外还含一份旧版建表语句，**没有被 compose 或代码引用**。不要把它挂成数据库 initdb 脚本：它先建出的旧表会让 `000000_init` 失败。
@@ -113,6 +113,7 @@ migrations/
 | 000139 | 飞书与 Lark 同步作业的目录分页检查点 |
 | 000140 | 知识冲突扫描、案例与裁决 |
 | 000141 | 冲突证明、议题分组与扫描诊断 |
+| 000142 | 扩展 Agent 审批主体字段宽度以支持嵌入访客身份 |
 
 SQLite 版本号独立演进，不能与 PostgreSQL 数字一一对应：
 
