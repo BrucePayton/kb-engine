@@ -76,6 +76,10 @@ func (p *PluginMerge) OnEvent(ctx context.Context,
 
 	// Step 4: Resolve parent chunks
 	searchResult = p.resolveParentChunks(ctx, chatManage, searchResult)
+	if chatManage.ParentSlotAggregation {
+		// Merge siblings before range merging/deduplication discards their evidence IDs.
+		searchResult = collapseParentSlots(searchResult)
+	}
 
 	// Step 5: Group by knowledge/chunkType and merge overlapping ranges
 	mergedChunks := p.groupAndMergeCurrentContent(ctx, searchResult)
@@ -115,6 +119,27 @@ func (p *PluginMerge) selectInputResults(ctx context.Context, chatManage *types.
 	if k := chatManage.RerankTopK; k > 0 && len(result) > k {
 		// Graph hits have no retrieval score (0) and would always fall
 		// below the cut; entity search already bounds how many it adds.
+		if chatManage.ParentSlotAggregation {
+			// Budget distinct parent slots; keep all retrieved siblings of the selected slots.
+			slots := make(map[string]bool, k)
+			kept := make([]*types.SearchResult, 0, len(result))
+			for _, hit := range result {
+				key := hit.ParentChunkID
+				if key == "" {
+					key = hit.ID
+				}
+				if slots[key] || len(slots) < k {
+					slots[key] = true
+					kept = append(kept, hit)
+				} else if hit.MatchType == types.MatchTypeGraph {
+					kept = append(kept, hit)
+				}
+			}
+			if len(kept) < len(result) {
+				chatManage.RecordRetrievalCut(types.RetrievalStageMerge, len(result))
+			}
+			return kept
+		}
 		kept := result[:k:k]
 		for _, r := range result[k:] {
 			if r.MatchType == types.MatchTypeGraph {
@@ -335,7 +360,7 @@ func (p *PluginMerge) resolveParentChunks(
 		scopedImageInfo = searchutil.CollectImageInfoByChunkIDsOnly(ctx, p.chunkRepo, textChildIDs)
 	}
 
-	for _, r := range results {
+	for idx, r := range results {
 		searchutil.CaptureImageEvidence(r)
 		if r.ParentChunkID == "" {
 			continue
@@ -359,6 +384,19 @@ func (p *PluginMerge) resolveParentChunks(
 			})
 			assignScopedImageInfo(r, scopedImageInfo, r.ID)
 			parentContent := searchutil.PruneMarkdownImagesByImageInfo(parent.Content, r.ImageInfo)
+			if chatManage.ParentSlotAggregation && parent.KnowledgeID == r.KnowledgeID && parent.KnowledgeBaseID == r.KnowledgeBaseID {
+				// Expose the real parent row. Keep the matched child text and identifier for citations.
+				resolved := *r
+				resolved.ID, resolved.ParentChunkID, resolved.ChunkType = parent.ID, "", types.ChunkTypeParentText
+				resolved.ChunkIndex, resolved.StartAt, resolved.EndAt = parent.ChunkIndex, parent.StartAt, parent.EndAt
+				resolved.MatchType, resolved.Content, resolved.ContentRewritten = types.MatchTypeParentChunk, parentContent, true
+				if resolved.MatchedContent == "" {
+					resolved.MatchedContent = r.Content
+				}
+				resolved.SubChunkID = append(append([]string(nil), r.SubChunkID...), r.ID)
+				results[idx] = &resolved
+				continue
+			}
 			r.Content = searchutil.JoinChunkContent(parentContent, r.Content, "\n\n")
 			r.ContentRewritten = true
 			if !containsID(r.SubChunkID, r.ID) {
