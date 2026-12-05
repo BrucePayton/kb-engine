@@ -127,8 +127,9 @@ RUN apt-get update && \
 RUN if [ -n "$APK_MIRROR_ARG" ]; then \
         sed -i "s@http://deb.debian.org@https://${APK_MIRROR_ARG}@g" /etc/apt/sources.list.d/debian.sources; \
     fi && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
+    sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
+    apt-get -o Acquire::Retries=2 update && \
+    apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
         ca-certificates build-essential postgresql-client default-mysql-client tzdata sed curl bash vim wget \
         libsqlite3-0 \
         python3 python3-pip python3-dev libffi-dev libssl-dev \
