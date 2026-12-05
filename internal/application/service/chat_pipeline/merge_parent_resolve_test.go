@@ -401,3 +401,29 @@ func TestResolveImageVectorHit_ExpandsLikeACaptionHit(t *testing.T) {
 		t.Fatalf("caption duplicated after chat enrichment: %q", passage)
 	}
 }
+
+func TestParentSlotsSurviveMergeAndShortContextExpansion(t *testing.T) {
+	parent := &types.Chunk{ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText, Content: "full section"}
+	p := &PluginMerge{chunkRepo: &expandChunkRepo{chunks: map[string]*types.Chunk{"parent": parent}}}
+	cm := &types.ChatManage{}
+	cm.RerankTopK = 2
+	cm.ParentSlotAggregation = true
+	for i, id := range []string{"a", "b", "other"} {
+		hit := &types.SearchResult{ID: id, Content: "snippet " + id, ChunkType: types.ChunkTypeText, KnowledgeID: "doc", KnowledgeBaseID: "kb", Score: 1.0 - float64(i)*0.1}
+		if id != "other" {
+			hit.ParentChunkID = "parent"
+		} else {
+			hit.KnowledgeID = "independent"
+		}
+		cm.SearchResult = append(cm.SearchResult, hit)
+	}
+	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
+	p.OnEvent(ctx, types.CHUNK_MERGE, cm, func() *PluginError { return nil })
+	if len(cm.MergeResult) != 2 {
+		t.Fatalf("expected two slots: %#v", cm.MergeResult)
+	}
+	slot := cm.MergeResult[0]
+	if slot.ID != "parent" || slot.Content != "full section" || slot.MatchedContent != "snippet a" || len(slot.SubChunkID) != 2 || !containsID(slot.SubChunkID, "a") || !containsID(slot.SubChunkID, "b") || cm.MergeResult[1].ID != "other" {
+		t.Fatalf("unexpected slot: %+v; second=%s", slot, cm.MergeResult[1].ID)
+	}
+}
