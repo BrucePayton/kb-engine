@@ -150,6 +150,11 @@ func (h *WikiPageHandler) ListPages(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	if resp != nil {
+		for _, p := range resp.Pages {
+			p.PopulateContentSHA256()
+		}
+	}
 
 	c.JSON(http.StatusOK, resp)
 }
@@ -406,6 +411,7 @@ func (h *WikiPageHandler) CreatePage(c *gin.Context) {
 		return
 	}
 
+	created.PopulateContentSHA256()
 	h.recordManualWikiActivity(ctx, created, "manual_create")
 	c.JSON(http.StatusCreated, created)
 }
@@ -476,6 +482,7 @@ func (h *WikiPageHandler) GetPage(c *gin.Context) {
 			}
 		}
 	}
+	page.PopulateContentSHA256()
 	c.JSON(http.StatusOK, types.WikiPageDetail{WikiPage: page, InLinkTitles: titles})
 }
 
@@ -580,6 +587,7 @@ func (h *WikiPageHandler) UpdatePage(c *gin.Context) {
 		return
 	}
 
+	updated.PopulateContentSHA256()
 	if updated.Version != existing.Version {
 		h.recordManualWikiActivity(ctx, updated, "manual_edit")
 	}
@@ -756,6 +764,7 @@ func (h *WikiPageHandler) RevertPage(c *gin.Context) {
 		return
 	}
 
+	updated.PopulateContentSHA256()
 	h.recordManualWikiActivity(ctx, updated, "revert")
 	c.JSON(http.StatusOK, updated)
 }

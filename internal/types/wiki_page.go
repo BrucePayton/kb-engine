@@ -1,7 +1,9 @@
 package types
 
 import (
+	"crypto/sha256"
 	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"time"
@@ -205,6 +207,8 @@ type WikiPage struct {
 	Status string `json:"status" gorm:"type:varchar(32);default:'published'" extensions:"x-agent"`
 	// Full markdown content
 	Content string `json:"content" gorm:"type:text"`
+	// Lowercase hex SHA-256 digest of Content (computed in memory, not persisted)
+	ContentSHA256 string `json:"content_sha256,omitempty" gorm:"-"`
 	// One-line summary for index listing
 	Summary string `json:"summary" gorm:"type:text" extensions:"x-agent"`
 	// Alternate names, abbreviations, acronyms or translated names
@@ -282,6 +286,20 @@ type WikiPageDetail struct {
 // TableName specifies the database table name
 func (WikiPage) TableName() string {
 	return "wiki_pages"
+}
+
+// ComputeWikiContentSHA256 returns the lowercase hex SHA-256 digest of content.
+func ComputeWikiContentSHA256(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// PopulateContentSHA256 sets ContentSHA256 from Content on a non-nil WikiPage.
+func (p *WikiPage) PopulateContentSHA256() {
+	if p == nil {
+		return
+	}
+	p.ContentSHA256 = ComputeWikiContentSHA256(p.Content)
 }
 
 // Wiki edit source constants describe who authored a page version. Stored in

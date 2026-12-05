@@ -10744,6 +10744,10 @@ definitions:
       content:
         description: Full markdown content
         type: string
+      content_sha256:
+        description: Lowercase hex SHA-256 digest of Content (computed in memory,
+          not persisted)
+        type: string
       created_at:
         description: Creation time
         type: string
@@ -10887,6 +10891,10 @@ definitions:
         type: array
       content:
         description: Full markdown content
+        type: string
+      content_sha256:
+        description: Lowercase hex SHA-256 digest of Content (computed in memory,
+          not persisted)
         type: string
       created_at:
         description: Creation time

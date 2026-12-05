@@ -33,6 +33,7 @@ func WikiPageWriteSnapshotMatches(expected, current *WikiPage) bool {
 	}
 	left, right := cloneWikiPageWriteSnapshot(expected), cloneWikiPageWriteSnapshot(current)
 	for _, page := range []*WikiPage{left, right} {
+		page.ContentSHA256 = ""
 		page.InLinks = nil
 		page.PageMetadata = nil
 		page.CreatedAt = time.Time{}

@@ -53,6 +53,7 @@ type wikiPageService struct {
 	kbShareService  interfaces.KBShareService
 	taskPendingRepo interfaces.TaskPendingOpsRepository
 	redisClient     *redis.Client
+	webhookEmitter  *wikiWebhookEmitter
 }
 
 const maxWikiSearchKnowledgeBases = 32
@@ -73,6 +74,7 @@ func NewWikiPageService(
 		kbShareService:  kbShareService,
 		taskPendingRepo: taskPendingRepo,
 		redisClient:     redisClient,
+		webhookEmitter:  defaultWikiWebhookEmitter,
 	}
 }
 
@@ -92,6 +94,9 @@ func (s *wikiPageService) CreatePage(ctx context.Context, page *types.WikiPage) 
 
 	// Update inbound links on target pages
 	s.updateInLinks(ctx, page.TenantID, page.KnowledgeBaseID, page.Slug, page.OutLinks)
+
+	page.PopulateContentSHA256()
+	s.webhookEmitter.Emit(WikiWebhookEventCreated, page)
 
 	return page, nil
 }
@@ -118,8 +123,11 @@ func (s *wikiPageService) GetOrCreatePage(ctx context.Context, page *types.WikiP
 	if created {
 		// Update inbound links on target pages
 		s.updateInLinks(ctx, page.TenantID, page.KnowledgeBaseID, page.Slug, page.OutLinks)
+		createdPage.PopulateContentSHA256()
+		s.webhookEmitter.Emit(WikiWebhookEventCreated, createdPage)
 		return createdPage, true, nil
 	}
+	createdPage.PopulateContentSHA256()
 	return createdPage, false, nil
 }
 
@@ -336,6 +344,15 @@ func (s *wikiPageService) UpdatePage(ctx context.Context, page *types.WikiPage) 
 	linkCtx := types.WithWikiPageWriteSnapshot(ctx, nil)
 	s.syncInLinks(linkCtx, existing.TenantID, existing.KnowledgeBaseID, existing.Slug, oldOutLinks, existing.OutLinks)
 
+	existing.PopulateContentSHA256()
+	if contentChanged {
+		event := WikiWebhookEventUpdated
+		if source == types.WikiEditSourceRevert {
+			event = WikiWebhookEventReverted
+		}
+		s.webhookEmitter.Emit(event, existing)
+	}
+
 	return existing, nil
 }
 
@@ -492,6 +509,7 @@ func (s *wikiPageService) GetPageBySlug(ctx context.Context, kbID string, slug s
 	if raw, _ := ctx.Value(wikiPageRawReadKey{}).(bool); !raw {
 		stripWikiPageInlineChunkCitations(page)
 	}
+	page.PopulateContentSHA256()
 	return page, nil
 }
 
@@ -502,6 +520,7 @@ func (s *wikiPageService) GetPageByID(ctx context.Context, id string) (*types.Wi
 		return nil, err
 	}
 	stripWikiPageInlineChunkCitations(page)
+	page.PopulateContentSHA256()
 	return page, nil
 }
 
@@ -514,6 +533,7 @@ func (s *wikiPageService) ListPages(ctx context.Context, req *types.WikiPageList
 	for _, page := range pages {
 		stripWikiPageInlineChunkCitations(page)
 		normalizeWikiHierarchy(page)
+		page.PopulateContentSHA256()
 	}
 
 	pageSize := req.PageSize
@@ -562,6 +582,9 @@ func (s *wikiPageService) DeletePage(ctx context.Context, kbID string, slug stri
 
 	// Delete synced chunk
 	s.deleteChunkForPage(ctx, page)
+
+	page.PopulateContentSHA256()
+	s.webhookEmitter.Emit(WikiWebhookEventDeleted, page)
 
 	return nil
 }

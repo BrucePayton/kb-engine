@@ -155,7 +155,7 @@ type tenantAPIKeyCreateRequest struct {
 // tenantAPIKeyUpdateRequest 修改已创建 API Key 的配置，字段语义与创建接口一致。
 type tenantAPIKeyUpdateRequest struct {
 	Name             string   `json:"name"`
-	FullAccess       bool     `json:"full_access"`
+	FullAccess       *bool    `json:"full_access"`
 	KnowledgeBaseIDs []string `json:"knowledge_base_ids"`
 	Capabilities     []string `json:"capabilities"`
 	ExpiresAt        *int64   `json:"expires_at_unix"`
@@ -663,6 +663,10 @@ func (h *TenantHandler) CreateAPIKey(c *gin.Context) {
 		c.Error(errors.NewValidationError("Invalid request data").WithDetails(err.Error()))
 		return
 	}
+	if appErr := authorizePlatformTenantAPIKeyMutation(ctx, &req.FullAccess, req.Capabilities); appErr != nil {
+		c.Error(appErr)
+		return
+	}
 	if err := validateTenantAPIKeyRequest(ctx, h.kbService, id, req); err != nil {
 		c.Error(err)
 		return
@@ -716,7 +720,22 @@ func (h *TenantHandler) UpdateAPIKey(c *gin.Context) {
 		c.Error(errors.NewValidationError("Invalid request data").WithDetails(err.Error()))
 		return
 	}
-	if appErr := validateTenantAPIKeyRequest(ctx, h.kbService, tenantID, tenantAPIKeyCreateRequest(req)); appErr != nil {
+	if appErr := authorizePlatformTenantAPIKeyMutation(ctx, req.FullAccess, req.Capabilities); appErr != nil {
+		c.Error(appErr)
+		return
+	}
+	fullAccess := req.FullAccess != nil && *req.FullAccess
+	if !fullAccess && req.Capabilities != nil && len(types.NormalizeAPIKeyCapabilities(types.StringArray(req.Capabilities))) == 0 {
+		c.Error(errors.NewValidationError("capabilities are required for scoped API keys"))
+		return
+	}
+	if appErr := validateTenantAPIKeyRequest(ctx, h.kbService, tenantID, tenantAPIKeyCreateRequest{
+		Name:             req.Name,
+		FullAccess:       fullAccess,
+		KnowledgeBaseIDs: req.KnowledgeBaseIDs,
+		Capabilities:     req.Capabilities,
+		ExpiresAt:        req.ExpiresAt,
+	}); appErr != nil {
 		c.Error(appErr)
 		return
 	}
@@ -727,7 +746,7 @@ func (h *TenantHandler) UpdateAPIKey(c *gin.Context) {
 	}
 
 	updated, err := h.apiKeyService.UpdateAPIKey(ctx, interfaces.TenantAPIKeyUpdateRequest{
-		TenantID: tenantID, APIKeyID: keyID, Name: req.Name, FullAccess: req.FullAccess,
+		TenantID: tenantID, APIKeyID: keyID, Name: req.Name, FullAccess: fullAccess,
 		KnowledgeBaseIDs: req.KnowledgeBaseIDs, Capabilities: req.Capabilities, ExpiresAt: expiresAt,
 	})
 	if err != nil {
@@ -772,6 +791,30 @@ func tenantAPIKeyForResponse(key *types.TenantAPIKey) tenantAPIKeyResponse {
 		ExpiresAt:        key.ExpiresAt,
 		CreatedAt:        key.CreatedAt,
 	}
+}
+
+func authorizePlatformTenantAPIKeyMutation(
+	ctx context.Context,
+	fullAccess *bool,
+	capabilities []string,
+) *errors.AppError {
+	scope, ok := types.TenantAPIKeyScopeFromContext(ctx)
+	if !ok || !scope.IsPlatform() {
+		return nil
+	}
+	if fullAccess != nil && *fullAccess {
+		return errors.NewForbiddenError("platform API keys cannot grant full_access to tenant API keys")
+	}
+	for _, cap := range capabilities {
+		norm := strings.ToLower(strings.TrimSpace(cap))
+		if norm == "" {
+			continue
+		}
+		if strings.HasPrefix(norm, "system_") {
+			return errors.NewForbiddenError("platform API keys cannot grant system_* capabilities")
+		}
+	}
+	return nil
 }
 
 func validateTenantAPIKeyRequest(

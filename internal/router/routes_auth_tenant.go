@@ -16,7 +16,7 @@ import (
 //   - GET   /:id          Viewer+ (read tenant settings)
 //   - PUT   /:id          Owner+ (mutate tenant config)
 //   - DELETE /:id         Owner+ (also normally a CanAccessAllTenants op)
-//   - GET/POST/PUT/DELETE /:id/api-keys   Owner+ (scoped API key management)
+//   - GET/POST/PUT/DELETE /:id/api-keys   Owner+ or platform key (scoped API key management)
 //   - GET    /:id/members            Viewer+ (any member can see who else is in)
 //   - POST   /:id/members            Owner+ (only Owner can add new members)
 //   - PUT    /:id/members/:user_id   Owner+ (only Owner can change roles)
@@ -101,10 +101,18 @@ func RegisterTenantRoutes(
 				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage), g.Owner(), handler.UpdateTenant)
 			g.apiKeyRoute(tenantByID, http.MethodDelete, "",
 				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage), g.Owner(), handler.DeleteTenant)
-			tenantByID.GET("/api-keys", g.Owner(), handler.ListAPIKeys)
-			tenantByID.POST("/api-keys", g.Owner(), handler.CreateAPIKey)
-			tenantByID.PUT("/api-keys/:key_id", g.Owner(), handler.UpdateAPIKey)
-			tenantByID.DELETE("/api-keys/:key_id", g.Owner(), handler.DeleteAPIKey)
+			g.apiKeyRoute(tenantByID, http.MethodGet, "/api-keys",
+				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsRead, types.APIKeyCapabilitySystemTenantsManage),
+				g.Owner(), handler.ListAPIKeys)
+			g.apiKeyRoute(tenantByID, http.MethodPost, "/api-keys",
+				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage),
+				g.Owner(), handler.CreateAPIKey)
+			g.apiKeyRoute(tenantByID, http.MethodPut, "/api-keys/:key_id",
+				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage),
+				g.Owner(), handler.UpdateAPIKey)
+			g.apiKeyRoute(tenantByID, http.MethodDelete, "/api-keys/:key_id",
+				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage),
+				g.Owner(), handler.DeleteAPIKey)
 			tenantByID.GET("/api-principal-config", g.Owner(), handler.GetAPIPrincipalConfig)
 			tenantByID.PUT("/api-principal-config", g.Owner(), handler.UpdateAPIPrincipalConfig)
 			tenantByID.POST("/api-principal-test-token", g.Owner(), handler.CreateAPIPrincipalTestToken)
