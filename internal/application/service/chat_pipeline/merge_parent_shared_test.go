@@ -60,11 +60,11 @@ func TestResolveParentChunksResolvesSharedKBParentsAcrossTenants(t *testing.T) {
 	repo := &tenantScopedChunkRepo{expandChunkRepo: &expandChunkRepo{
 		chunks: map[string]*types.Chunk{
 			"parent": {
-				ID: "parent", TenantID: 2, ChunkType: types.ChunkTypeParentText,
+				ID: "parent", TenantID: 2, KnowledgeID: "doc", KnowledgeBaseID: "shared-kb", ChunkType: types.ChunkTypeParentText,
 				Content: "shared parent body with ![img](resource://sharedImage)",
 			},
 			"child": {
-				ID: "child", TenantID: 2, ChunkType: types.ChunkTypeText,
+				ID: "child", TenantID: 2, KnowledgeID: "doc", KnowledgeBaseID: "shared-kb", ChunkType: types.ChunkTypeText,
 				ParentChunkID: "parent", Content: "shared child body",
 			},
 		},
@@ -80,7 +80,7 @@ func TestResolveParentChunksResolvesSharedKBParentsAcrossTenants(t *testing.T) {
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "child", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeText),
+		ID: "child", KnowledgeID: "doc", KnowledgeBaseID: "shared-kb", ChunkType: string(types.ChunkTypeText),
 		ParentChunkID: "parent", Content: "shared child body",
 	}
 

@@ -12,7 +12,7 @@ import (
 
 func TestResolveParentChunksUsesCurrentContentAndImageURLs(t *testing.T) {
 	parent := &types.Chunk{
-		ID: "parent", ChunkType: types.ChunkTypeParentText, ChunkIndex: 7,
+		ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText, ChunkIndex: 7,
 		Content: "manually inserted prefix\n\n![one](u1)\n\nparent body\n\n![two](u2)",
 	}
 	imageInfo, err := json.Marshal([]types.ImageInfo{{URL: "u2", OCRText: "two"}})
@@ -34,7 +34,7 @@ func TestResolveParentChunksUsesCurrentContentAndImageURLs(t *testing.T) {
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "child", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeText),
+		ID: "child", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: string(types.ChunkTypeText),
 		ParentChunkID: "parent", Content: "current edited child body", StartAt: 999, EndAt: 1001,
 	}
 
@@ -61,11 +61,11 @@ func TestResolveImageChunkKeepsGrandparentContextWithoutCoordinateSlicing(t *tes
 	repo := &expandChunkRepo{
 		chunks: map[string]*types.Chunk{
 			"text": {
-				ID: "text", ParentChunkID: "parent", ChunkType: types.ChunkTypeText, ChunkIndex: 4,
+				ID: "text", ParentChunkID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeText, ChunkIndex: 4,
 				Content: "current edited text child\n\n![matched](u1)", StartAt: 900, EndAt: 910,
 			},
 			"parent": {
-				ID: "parent", ChunkType: types.ChunkTypeParentText,
+				ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText,
 				Content: "grandparent context before\n\n![matched](u1)\n\ngrandparent context after\n\n![sibling](u2)",
 				StartAt: 0, EndAt: 100,
 			},
@@ -81,7 +81,7 @@ func TestResolveImageChunkKeepsGrandparentContextWithoutCoordinateSlicing(t *tes
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "image", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeImageOCR),
+		ID: "image", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: string(types.ChunkTypeImageOCR),
 		ParentChunkID: "text", Content: "matched image", ImageInfo: string(imageInfo),
 		StartAt: 500, EndAt: 510,
 	}
@@ -173,11 +173,11 @@ func TestResolveImageOCRHit_KeepsRecognizedTextWhenParentIsPlaceholderOnly(t *te
 	repo := &expandChunkRepo{
 		chunks: map[string]*types.Chunk{
 			"text": {
-				ID: "text", ParentChunkID: "parent", ChunkType: types.ChunkTypeText, ChunkIndex: 3,
+				ID: "text", ParentChunkID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeText, ChunkIndex: 3,
 				Content: "![scan_page_1.jpg](images/scan_page_1.jpg)",
 			},
 			"parent": {
-				ID: "parent", ChunkType: types.ChunkTypeParentText,
+				ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText,
 				Content: "![scan_page_1.jpg](images/scan_page_1.jpg)",
 			},
 		},
@@ -185,7 +185,7 @@ func TestResolveImageOCRHit_KeepsRecognizedTextWhenParentIsPlaceholderOnly(t *te
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "ocr-1", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeImageOCR),
+		ID: "ocr-1", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: string(types.ChunkTypeImageOCR),
 		ParentChunkID: "text", Content: ocrText, ImageInfo: string(imageInfo),
 	}
 
@@ -210,11 +210,11 @@ func TestResolveImageOCRHit_DoesNotDuplicateRecognizedText(t *testing.T) {
 	repo := &expandChunkRepo{
 		chunks: map[string]*types.Chunk{
 			"text": {
-				ID: "text", ParentChunkID: "parent", ChunkType: types.ChunkTypeText, ChunkIndex: 2,
+				ID: "text", ParentChunkID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeText, ChunkIndex: 2,
 				Content: "intro\n\nmatched image body text\n\noutro\n\n![matched](u1)",
 			},
 			"parent": {
-				ID: "parent", ChunkType: types.ChunkTypeParentText,
+				ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText,
 				Content: "long grandparent context\n\nintro\n\n" +
 					"matched image body text\n\noutro\n\n![matched](u1)\n\nmore context",
 			},
@@ -223,7 +223,7 @@ func TestResolveImageOCRHit_DoesNotDuplicateRecognizedText(t *testing.T) {
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "ocr-1", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeImageOCR),
+		ID: "ocr-1", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: string(types.ChunkTypeImageOCR),
 		ParentChunkID: "text", Content: ocrText, ImageInfo: string(imageInfo),
 	}
 
@@ -251,11 +251,11 @@ func TestResolveImageOCRHit_ChatEnrichmentDoesNotDuplicateOCR(t *testing.T) {
 	repo := &expandChunkRepo{
 		chunks: map[string]*types.Chunk{
 			"text": {
-				ID: "text", ParentChunkID: "parent", ChunkType: types.ChunkTypeText, ChunkIndex: 3,
+				ID: "text", ParentChunkID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeText, ChunkIndex: 3,
 				Content: "![scan_page_1.jpg](images/scan_page_1.jpg)",
 			},
 			"parent": {
-				ID: "parent", ChunkType: types.ChunkTypeParentText,
+				ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText,
 				Content: "![scan_page_1.jpg](images/scan_page_1.jpg)",
 			},
 		},
@@ -269,7 +269,7 @@ func TestResolveImageOCRHit_ChatEnrichmentDoesNotDuplicateOCR(t *testing.T) {
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "ocr-1", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeImageOCR),
+		ID: "ocr-1", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: string(types.ChunkTypeImageOCR),
 		ParentChunkID: "text", Content: ocrText, ImageInfo: string(imageInfo),
 	}
 
@@ -295,11 +295,11 @@ func TestResolveImageCaptionHit_KeepsCaptionWhenParentIsPlaceholderOnly(t *testi
 	repo := &expandChunkRepo{
 		chunks: map[string]*types.Chunk{
 			"text": {
-				ID: "text", ParentChunkID: "parent", ChunkType: types.ChunkTypeText, ChunkIndex: 1,
+				ID: "text", ParentChunkID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeText, ChunkIndex: 1,
 				Content: "![scan_page_1.jpg](images/scan_page_1.jpg)",
 			},
 			"parent": {
-				ID: "parent", ChunkType: types.ChunkTypeParentText,
+				ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText,
 				Content: "![scan_page_1.jpg](images/scan_page_1.jpg)",
 			},
 		},
@@ -307,7 +307,7 @@ func TestResolveImageCaptionHit_KeepsCaptionWhenParentIsPlaceholderOnly(t *testi
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "cap-1", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeImageCaption),
+		ID: "cap-1", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: string(types.ChunkTypeImageCaption),
 		ParentChunkID: "text", Content: caption, ImageInfo: string(imageInfo),
 	}
 
@@ -333,11 +333,11 @@ func TestResolveImageOCRHit_KeepsTextWhenPlaceholderIsPruned(t *testing.T) {
 	repo := &expandChunkRepo{
 		chunks: map[string]*types.Chunk{
 			"text": {
-				ID: "text", ParentChunkID: "parent", ChunkType: types.ChunkTypeText, ChunkIndex: 4,
+				ID: "text", ParentChunkID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeText, ChunkIndex: 4,
 				Content: "![scan_page_1.jpg](images/scan_page_1.jpg)",
 			},
 			"parent": {
-				ID: "parent", ChunkType: types.ChunkTypeParentText,
+				ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText,
 				Content: "![scan_page_1.jpg](images/scan_page_1.jpg)",
 			},
 		},
@@ -345,7 +345,7 @@ func TestResolveImageOCRHit_KeepsTextWhenPlaceholderIsPruned(t *testing.T) {
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "ocr-1", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeImageOCR),
+		ID: "ocr-1", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: string(types.ChunkTypeImageOCR),
 		ParentChunkID: "text", Content: ocrText, ImageInfo: string(imageInfo),
 	}
 
@@ -373,11 +373,11 @@ func TestResolveImageVectorHit_ExpandsLikeACaptionHit(t *testing.T) {
 	repo := &expandChunkRepo{
 		chunks: map[string]*types.Chunk{
 			"text": {
-				ID: "text", ParentChunkID: "parent", ChunkType: types.ChunkTypeText, ChunkIndex: 2,
+				ID: "text", ParentChunkID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeText, ChunkIndex: 2,
 				Content: "季度回顾如下：\n![sales.png](images/sales.png)",
 			},
 			"parent": {
-				ID: "parent", ChunkType: types.ChunkTypeParentText,
+				ID: "parent", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeParentText,
 				Content: "第二章 经营情况\n季度回顾如下：\n![sales.png](images/sales.png)",
 			},
 		},
@@ -385,7 +385,7 @@ func TestResolveImageVectorHit_ExpandsLikeACaptionHit(t *testing.T) {
 	plugin := &PluginMerge{chunkRepo: repo}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	result := &types.SearchResult{
-		ID: "vec-1", KnowledgeID: "doc", ChunkType: string(types.ChunkTypeImageVector),
+		ID: "vec-1", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: string(types.ChunkTypeImageVector),
 		ParentChunkID: "text", Content: caption, ImageInfo: string(imageInfo),
 	}
 
@@ -425,5 +425,21 @@ func TestParentSlotsSurviveMergeAndShortContextExpansion(t *testing.T) {
 	slot := cm.MergeResult[0]
 	if slot.ID != "parent" || slot.Content != "full section" || slot.MatchedContent != "snippet a" || len(slot.SubChunkID) != 2 || !containsID(slot.SubChunkID, "a") || !containsID(slot.SubChunkID, "b") || cm.MergeResult[1].ID != "other" {
 		t.Fatalf("unexpected slot: %+v; second=%s", slot, cm.MergeResult[1].ID)
+	}
+}
+
+func TestResolveParentRejectsUnrelatedOrigin(t *testing.T) {
+	for _, origin := range [][2]string{{"other", "kb"}, {"doc", "other"}, {"", "kb"}, {"doc", ""}} {
+		for _, slot := range []bool{false, true} {
+			repo := &expandChunkRepo{chunks: map[string]*types.Chunk{"p": {ID: "p", KnowledgeID: origin[0], KnowledgeBaseID: origin[1], ChunkType: types.ChunkTypeParentText, Content: "outside"}}}
+			hit := &types.SearchResult{ID: "child", KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: types.ChunkTypeText, ParentChunkID: "p", Content: "inside"}
+			ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
+			cm := &types.ChatManage{}
+			cm.ParentSlotAggregation = slot
+			out := (&PluginMerge{chunkRepo: repo}).resolveParentChunks(ctx, cm, []*types.SearchResult{hit})
+			if out[0].Content != "inside" || out[0].ParentChunkID != "" {
+				t.Fatalf("invalid parent accepted: %+v", out[0])
+			}
+		}
 	}
 }

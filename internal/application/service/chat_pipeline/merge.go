@@ -366,6 +366,11 @@ func (p *PluginMerge) resolveParentChunks(
 			continue
 		}
 
+		if parent := parentMap[r.ParentChunkID]; !sameEvidenceOrigin(parent, r) {
+			r.ParentChunkID = ""
+			continue
+		}
+
 		switch r.ChunkType {
 		case string(types.ChunkTypeText):
 			// text → parent_text: expand to full parent for surrounding context
@@ -384,7 +389,7 @@ func (p *PluginMerge) resolveParentChunks(
 			})
 			assignScopedImageInfo(r, scopedImageInfo, r.ID)
 			parentContent := searchutil.PruneMarkdownImagesByImageInfo(parent.Content, r.ImageInfo)
-			if chatManage.ParentSlotAggregation && parent.KnowledgeID == r.KnowledgeID && parent.KnowledgeBaseID == r.KnowledgeBaseID {
+			if chatManage.ParentSlotAggregation {
 				// Expose the real parent row. Keep the matched child text and identifier for citations.
 				resolved := *r
 				resolved.ID, resolved.ParentChunkID, resolved.ChunkType = parent.ID, "", types.ChunkTypeParentText
@@ -418,7 +423,7 @@ func (p *PluginMerge) resolveParentChunks(
 			childRecognizedContent := r.Content
 			contentSource := textParent
 			if textParent.ParentChunkID != "" {
-				if grandparent, found := parentMap[textParent.ParentChunkID]; found &&
+				if grandparent, found := parentMap[textParent.ParentChunkID]; found && sameEvidenceOrigin(grandparent, r) &&
 					grandparent.ChunkType == types.ChunkTypeParentText && grandparent.Content != "" {
 					contentSource = grandparent
 				}
@@ -458,6 +463,12 @@ func (p *PluginMerge) resolveParentChunks(
 	}
 
 	return results
+}
+
+// A parent may be loaded by globally unique ID for shared knowledge bases.
+// Only its original document and knowledge base may supply citation context.
+func sameEvidenceOrigin(parent *types.Chunk, hit *types.SearchResult) bool {
+	return parent != nil && hit.KnowledgeID != "" && hit.KnowledgeBaseID != "" && parent.KnowledgeID == hit.KnowledgeID && parent.KnowledgeBaseID == hit.KnowledgeBaseID
 }
 
 // collectScopedTextChildIDs returns text chunk IDs whose image_info should be
