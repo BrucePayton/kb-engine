@@ -83,6 +83,12 @@ const (
 	// APIKeyCapabilityReadAgents lets a scoped key list and inspect agents
 	// without allowing chat sessions or agent authoring.
 	APIKeyCapabilityReadAgents APIKeyCapability = "read_agents"
+	// APIKeyCapabilityReadSkills lets a scoped key list available skills and
+	// inspect the skill catalog without installing or modifying catalog skills.
+	APIKeyCapabilityReadSkills APIKeyCapability = "read_skills"
+	// APIKeyCapabilityReadMCP lets a scoped key list and inspect workspace MCP
+	// endpoints and their tool catalog without mutating endpoints or tokens.
+	APIKeyCapabilityReadMCP APIKeyCapability = "read_mcp"
 	// APIKeyCapabilityIngest lets a key write content into its allowed
 	// knowledge bases (upload documents, edit chunks/FAQ/tags/wiki). It only
 	// lifts the content-write routes: it never allows creating new knowledge
@@ -174,6 +180,10 @@ func NormalizeAPIKeyCapability(c APIKeyCapability) APIKeyCapability {
 		return APIKeyCapabilityChat
 	case APIKeyCapabilityReadAgents:
 		return APIKeyCapabilityReadAgents
+	case APIKeyCapabilityReadSkills:
+		return APIKeyCapabilityReadSkills
+	case APIKeyCapabilityReadMCP:
+		return APIKeyCapabilityReadMCP
 	case APIKeyCapabilityIngest:
 		return APIKeyCapabilityIngest
 	case APIKeyCapabilityManageKnowledgeBases:

@@ -259,6 +259,20 @@ func apiKeyReadAgents(base middleware.APIKeyRoutePolicy) middleware.APIKeyRouteP
 	return base.WithCapability(types.APIKeyCapabilityReadAgents)
 }
 
+// apiKeyReadSkills layers the "read_skills" capability on top of a base policy
+// so scoped integrations can list usable skills and inspect the skill catalog
+// without installing or modifying catalog entries.
+func apiKeyReadSkills(base middleware.APIKeyRoutePolicy) middleware.APIKeyRoutePolicy {
+	return base.WithCapability(types.APIKeyCapabilityReadSkills)
+}
+
+// apiKeyReadMCP layers the "read_mcp" capability on top of a base policy so
+// scoped integrations can list and inspect workspace MCP endpoints and tool
+// catalogs without managing endpoints or rotating tokens.
+func apiKeyReadMCP(base middleware.APIKeyRoutePolicy) middleware.APIKeyRoutePolicy {
+	return base.WithCapability(types.APIKeyCapabilityReadMCP)
+}
+
 // apiKeyIngest layers the "ingest" capability on top of a base policy so a
 // scoped key can write content into its allowed knowledge bases (documents,
 // chunks, FAQ, tags, wiki).

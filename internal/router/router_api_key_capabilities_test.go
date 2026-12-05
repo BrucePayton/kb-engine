@@ -2,6 +2,7 @@ package router
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/handler"
@@ -712,6 +713,218 @@ func TestSharedKnowledgeBaseDiscoveryAdmitsRetrieveCapability(t *testing.T) {
 		policy := mustLookupAPIKeyPolicy(t, g, tc.method, tc.path)
 		if policyHasCapability(policy, types.APIKeyCapabilityRetrieve) {
 			t.Fatalf("%s %s must not admit retrieve", tc.method, tc.path)
+		}
+	}
+}
+
+func TestSkillReadRoutesDeclareReadSkillsAndChatCapabilities(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	g := &rbacGuards{}
+	v1 := gin.New().Group("/api/v1")
+
+	RegisterSkillRoutes(v1, &handler.SkillHandler{}, g)
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/skills"},
+		{http.MethodGet, "/api/v1/skills/catalog"},
+		{http.MethodGet, "/api/v1/skills/catalog/:id"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			policy := mustLookupAPIKeyPolicy(t, g, tc.method, tc.path)
+			if !policy.RequireFullAccess {
+				t.Fatal("policy should require full access without a matching capability")
+			}
+			for _, want := range []types.APIKeyCapability{
+				types.APIKeyCapabilityReadSkills,
+				types.APIKeyCapabilityReadAgents,
+				types.APIKeyCapabilityChat,
+			} {
+				if !policyHasCapability(policy, want) {
+					t.Fatalf("policy capabilities = %#v, want %s", policy.Capabilities, want)
+				}
+			}
+			if policyHasCapability(policy, types.APIKeyCapabilityRetrieve) {
+				t.Fatalf("skill read route must not be granted by retrieve: %#v", policy.Capabilities)
+			}
+		})
+	}
+}
+
+func TestSkillRoutesAPIKeyGateEnforcement(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	g := &rbacGuards{}
+	engine := gin.New()
+	v1 := engine.Group("/api/v1")
+	v1.Use(g.ensureAPIKeyAuthorizer().Middleware())
+
+	// Register via apiKeyGroup / apiKeyRoute semantics matching RegisterSkillRoutes,
+	// with no-op final handlers so we exercise only the API-key gate.
+	skillsPolicy := apiKeyReadSkills(apiKeyReadAgents(apiKeyChat(apiKeyFullAccess())))
+	skills := g.apiKeyGroup(v1.Group("/skills"), skillsPolicy)
+	okHandler := func(c *gin.Context) { c.Status(http.StatusOK) }
+	skills.GET("", okHandler)
+	skills.GET("/catalog", okHandler)
+	skills.GET("/catalog/:id", okHandler)
+
+	catalogWrite := g.apiKeyGroup(v1.Group("/skills/catalog"), apiKeyFullAccess())
+	catalogWrite.POST("", okHandler)
+	catalogWrite.POST("/:id/install", okHandler)
+	catalogWrite.DELETE("/:id", okHandler)
+
+	serve := func(method, path string, scope types.TenantAPIKeyScope) int {
+		req := httptest.NewRequest(method, path, nil)
+		req = req.WithContext(types.WithTenantAPIKeyScope(req.Context(), scope))
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	for _, cap := range []types.APIKeyCapability{
+		types.APIKeyCapabilityReadSkills,
+		types.APIKeyCapabilityReadAgents,
+		types.APIKeyCapabilityChat,
+	} {
+		scope := types.TenantAPIKeyScope{Capabilities: types.StringArray{string(cap)}}
+		for _, path := range []string{"/api/v1/skills", "/api/v1/skills/catalog", "/api/v1/skills/catalog/skill-1"} {
+			if code := serve(http.MethodGet, path, scope); code != http.StatusOK {
+				t.Fatalf("cap=%s GET %s = %d, want 200", cap, path, code)
+			}
+		}
+		if code := serve(http.MethodPost, "/api/v1/skills/catalog", scope); code != http.StatusForbidden {
+			t.Fatalf("cap=%s POST /api/v1/skills/catalog = %d, want 403", cap, code)
+		}
+		if code := serve(http.MethodDelete, "/api/v1/skills/catalog/skill-1", scope); code != http.StatusForbidden {
+			t.Fatalf("cap=%s DELETE /api/v1/skills/catalog/skill-1 = %d, want 403", cap, code)
+		}
+	}
+
+	// Unrelated capability cannot read skills.
+	retrieveScope := types.TenantAPIKeyScope{Capabilities: types.StringArray{string(types.APIKeyCapabilityRetrieve)}}
+	for _, path := range []string{"/api/v1/skills", "/api/v1/skills/catalog", "/api/v1/skills/catalog/skill-1"} {
+		if code := serve(http.MethodGet, path, retrieveScope); code != http.StatusForbidden {
+			t.Fatalf("retrieve GET %s = %d, want 403", path, code)
+		}
+	}
+
+	// Full-access key can write catalog.
+	if code := serve(http.MethodPost, "/api/v1/skills/catalog", types.TenantAPIKeyScope{FullAccess: true}); code != http.StatusOK {
+		t.Fatalf("full-access POST /api/v1/skills/catalog = %d, want 200", code)
+	}
+}
+
+func TestMCPEndpointRoutesDeclareReadMCPAndManageChannelsCapabilities(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	g := &rbacGuards{}
+	v1 := gin.New().Group("/api/v1")
+
+	RegisterMCPEndpointRoutes(v1, handler.NewMCPEndpointHandler(nil), g)
+
+	readCases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/mcp-endpoints"},
+		{http.MethodGet, "/api/v1/mcp-endpoints/tools"},
+		{http.MethodGet, "/api/v1/mcp-endpoints/:endpoint_id"},
+	}
+	for _, tc := range readCases {
+		t.Run("read "+tc.method+" "+tc.path, func(t *testing.T) {
+			policy := mustLookupAPIKeyPolicy(t, g, tc.method, tc.path)
+			if !policy.RequireFullAccess {
+				t.Fatal("policy should require full access without a matching capability")
+			}
+			if !policyHasCapability(policy, types.APIKeyCapabilityReadMCP) {
+				t.Fatalf("policy capabilities = %#v, want read_mcp", policy.Capabilities)
+			}
+			if !policyHasCapability(policy, types.APIKeyCapabilityManageChannels) {
+				t.Fatalf("policy capabilities = %#v, want manage_channels", policy.Capabilities)
+			}
+		})
+	}
+
+	writeCases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/mcp-endpoints"},
+		{http.MethodPut, "/api/v1/mcp-endpoints/:endpoint_id"},
+		{http.MethodDelete, "/api/v1/mcp-endpoints/:endpoint_id"},
+		{http.MethodPost, "/api/v1/mcp-endpoints/:endpoint_id/rotate-token"},
+	}
+	for _, tc := range writeCases {
+		t.Run("write "+tc.method+" "+tc.path, func(t *testing.T) {
+			policy := mustLookupAPIKeyPolicy(t, g, tc.method, tc.path)
+			if !policy.RequireFullAccess {
+				t.Fatal("policy should require full access without a matching capability")
+			}
+			if !policyHasCapability(policy, types.APIKeyCapabilityManageChannels) {
+				t.Fatalf("policy capabilities = %#v, want manage_channels", policy.Capabilities)
+			}
+			if policyHasCapability(policy, types.APIKeyCapabilityReadMCP) {
+				t.Fatalf("mcp endpoint write route must not be granted by read_mcp: %#v", policy.Capabilities)
+			}
+		})
+	}
+}
+
+func TestMCPEndpointAPIKeyGateEnforcement(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	g := &rbacGuards{}
+	engine := gin.New()
+	v1 := engine.Group("/api/v1")
+	v1.Use(g.ensureAPIKeyAuthorizer().Middleware())
+
+	okHandler := func(c *gin.Context) { c.Status(http.StatusOK) }
+	grp := g.apiKeyGroup(v1.Group("/mcp-endpoints"), apiKeyManageChannels(apiKeyFullAccess()))
+	grpRead := grp.With(apiKeyReadMCP(apiKeyManageChannels(apiKeyFullAccess())))
+	grpRead.GET("", okHandler)
+	grpRead.GET("/tools", okHandler)
+	grpRead.GET("/:endpoint_id", okHandler)
+	grp.POST("", okHandler)
+	grp.PUT("/:endpoint_id", okHandler)
+	grp.DELETE("/:endpoint_id", okHandler)
+	grp.POST("/:endpoint_id/rotate-token", okHandler)
+
+	serve := func(method, path string, scope types.TenantAPIKeyScope) int {
+		req := httptest.NewRequest(method, path, nil)
+		req = req.WithContext(types.WithTenantAPIKeyScope(req.Context(), scope))
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	readOnlyScope := types.TenantAPIKeyScope{Capabilities: types.StringArray{string(types.APIKeyCapabilityReadMCP)}}
+	for _, path := range []string{"/api/v1/mcp-endpoints", "/api/v1/mcp-endpoints/tools", "/api/v1/mcp-endpoints/ep-1"} {
+		if code := serve(http.MethodGet, path, readOnlyScope); code != http.StatusOK {
+			t.Fatalf("read_mcp GET %s = %d, want 200", path, code)
+		}
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/mcp-endpoints"},
+		{http.MethodPut, "/api/v1/mcp-endpoints/ep-1"},
+		{http.MethodDelete, "/api/v1/mcp-endpoints/ep-1"},
+		{http.MethodPost, "/api/v1/mcp-endpoints/ep-1/rotate-token"},
+	} {
+		if code := serve(tc.method, tc.path, readOnlyScope); code != http.StatusForbidden {
+			t.Fatalf("read_mcp %s %s = %d, want 403", tc.method, tc.path, code)
+		}
+	}
+
+	manageScope := types.TenantAPIKeyScope{Capabilities: types.StringArray{string(types.APIKeyCapabilityManageChannels)}}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/mcp-endpoints"},
+		{http.MethodPost, "/api/v1/mcp-endpoints"},
+		{http.MethodPut, "/api/v1/mcp-endpoints/ep-1"},
+		{http.MethodDelete, "/api/v1/mcp-endpoints/ep-1"},
+		{http.MethodPost, "/api/v1/mcp-endpoints/ep-1/rotate-token"},
+	} {
+		if code := serve(tc.method, tc.path, manageScope); code != http.StatusOK {
+			t.Fatalf("manage_channels %s %s = %d, want 200", tc.method, tc.path, code)
 		}
 	}
 }

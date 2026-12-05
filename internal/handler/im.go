@@ -141,7 +141,7 @@ func (h *IMHandler) CreateIMChannel(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"data": channel})
+	c.JSON(http.StatusOK, gin.H{"data": im.SummarizeIMChannel(*channel)})
 }
 
 // ListIMChannels lists all IM channels for an agent.
@@ -196,7 +196,7 @@ func (h *IMHandler) ListAllIMChannels(c *gin.Context) {
 // @Produce      json
 // @Param        id       path      string                  true  "渠道 ID"
 // @Param        request  body      map[string]interface{}  true  "更新字段（含 locale）"
-// @Success      200      {object}  handler.UpdateIMChannelResponse  "更新后的渠道"
+// @Success      200      {object}  handler.UpdateIMChannelResponse{data=im.IMChannelSummary}  "更新后的渠道"
 // @Failure      400      {object}  map[string]interface{}  "请求参数错误"
 // @Failure      404      {object}  map[string]interface{}  "渠道不存在"
 // @Security     Bearer
@@ -291,7 +291,7 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"data": channel})
+	c.JSON(http.StatusOK, gin.H{"data": im.SummarizeIMChannel(*channel)})
 }
 
 func normalizeIMLocale(locale string) (string, error) {
@@ -348,7 +348,7 @@ func (h *IMHandler) DeleteIMChannel(c *gin.Context) {
 // @Tags         IM 渠道
 // @Produce      json
 // @Param        id   path      string                  true  "渠道 ID"
-// @Success      200  {object}  handler.UpdateIMChannelResponse  "更新后的渠道"
+// @Success      200  {object}  handler.UpdateIMChannelResponse{data=im.IMChannelSummary}  "更新后的渠道"
 // @Failure      400  {object}  map[string]interface{}  "请求参数错误"
 // @Failure      404  {object}  map[string]interface{}  "渠道不存在"
 // @Security     Bearer
@@ -373,7 +373,7 @@ func (h *IMHandler) ToggleIMChannel(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"data": channel})
+	c.JSON(http.StatusOK, gin.H{"data": im.SummarizeIMChannel(*channel)})
 }
 
 func writeIMCallbackACK(c *gin.Context, platform string) {

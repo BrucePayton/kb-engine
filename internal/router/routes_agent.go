@@ -79,7 +79,7 @@ func RegisterUserFavoriteRoutes(r *gin.RouterGroup, h *handler.UserResourceFavor
 // Viewer+. Future skill upload / enable endpoints must use Admin+ since
 // skills run sandboxed code on tenant resources.
 func RegisterSkillRoutes(r *gin.RouterGroup, skillHandler *handler.SkillHandler, g *rbacGuards) {
-	skills := r.Group("/skills")
+	skills := g.apiKeyGroup(r.Group("/skills"), apiKeyReadSkills(apiKeyReadAgents(apiKeyChat(apiKeyFullAccess()))))
 	{
 		// Usable skills for @ mention / chat — Viewer+
 		skills.GET("", g.Viewer(), skillHandler.ListSkills)

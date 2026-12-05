@@ -12,17 +12,18 @@ import (
 
 // RegisterMCPEndpointRoutes registers the management API for workspace MCP
 // endpoints. Endpoints are tenant-wide integration surfaces like embed
-// channels: reads for every member, mutations for admins, and API keys need
-// the manage_channels capability.
+// channels: reads for every member (API keys need read_mcp or manage_channels),
+// mutations for admins (API keys need manage_channels).
 func RegisterMCPEndpointRoutes(r *gin.RouterGroup, h *handler.MCPEndpointHandler, g *rbacGuards) {
 	if h == nil {
 		return
 	}
 	grp := g.apiKeyGroup(r.Group("/mcp-endpoints"), apiKeyManageChannels(apiKeyFullAccess()))
-	grp.GET("", g.Viewer(), h.ListMCPEndpoints)
-	grp.GET("/tools", g.Viewer(), h.ListToolCatalog)
+	grpRead := grp.With(apiKeyReadMCP(apiKeyManageChannels(apiKeyFullAccess())))
+	grpRead.GET("", g.Viewer(), h.ListMCPEndpoints)
+	grpRead.GET("/tools", g.Viewer(), h.ListToolCatalog)
 	grp.POST("", g.Admin(), h.CreateMCPEndpoint)
-	grp.GET("/:endpoint_id", g.Viewer(), h.GetMCPEndpoint)
+	grpRead.GET("/:endpoint_id", g.Viewer(), h.GetMCPEndpoint)
 	grp.PUT("/:endpoint_id", g.Admin(), h.UpdateMCPEndpoint)
 	grp.DELETE("/:endpoint_id", g.Admin(), h.DeleteMCPEndpoint)
 	grp.POST("/:endpoint_id/rotate-token", g.Admin(), h.RotateMCPEndpointToken)
