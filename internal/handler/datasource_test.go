@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -252,5 +253,42 @@ func TestDataSource_GetSyncLogs_NegativeLimitRejected(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for negative limit, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+type manualOptionsStub struct {
+	stubDataSourceService
+	got   types.ManualSyncOptions
+	err   error
+	calls int
+}
+
+func (s *manualOptionsStub) ManualSyncWithOptions(ctx context.Context, id string, o types.ManualSyncOptions) (*types.SyncLog, error) {
+	s.calls++
+	s.got = o
+	return &types.SyncLog{ID: "test-log"}, s.err
+}
+func TestDataSourceManualSyncHTTPOptions(t *testing.T) {
+	for _, tc := range []struct {
+		body          string
+		status, calls int
+		want          types.ManualSyncOptions
+		err           error
+	}{{"", 200, 1, types.ManualSyncOptions{}, nil}, {`{"force_full":true,"max_items":2}`, 200, 1, types.ManualSyncOptions{ForceFull: true, MaxItems: 2}, nil}, {`{`, 400, 0, types.ManualSyncOptions{}, nil}, {`{}`, 409, 1, types.ManualSyncOptions{}, types.ErrSyncAlreadyRunning}} {
+		s := &manualOptionsStub{err: tc.err}
+		s.getDataSource = func(context.Context, string) (*types.DataSource, error) {
+			return &types.DataSource{ID: "ds", KnowledgeBaseID: "kb"}, nil
+		}
+		kb := &stubKBServiceForDS{getByID: func(context.Context, string) (*types.KnowledgeBase, error) {
+			return &types.KnowledgeBase{TenantID: 1}, nil
+		}}
+		h := NewDataSourceHandler(s, kb)
+		r := newDataSourceTestRouter(h)
+		r.POST("/datasource/:id/sync", h.ManualSync)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, withDSCtx(httptest.NewRequest("POST", "/datasource/ds/sync", strings.NewReader(tc.body)), 1))
+		if w.Code != tc.status || s.got != tc.want || s.calls != tc.calls {
+			t.Fatalf("%s: status=%d calls=%d opts=%+v", tc.body, w.Code, s.calls, s.got)
+		}
 	}
 }

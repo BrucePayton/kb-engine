@@ -55,6 +55,9 @@ func NewDataSourceService(
 	audit interfaces.AuditLogService,
 	listingPages *apprepo.ListingCheckpointRepository,
 ) interfaces.DataSourceService {
+	if consumer, ok := knowledgeService.(SyncLogRepositoryConsumer); ok {
+		consumer.SetSyncLogRepository(syncLogRepo)
+	}
 	return &DataSourceService{
 		listingPages:      listingPages,
 		dsRepo:            dsRepo,
@@ -507,6 +510,19 @@ func (s *DataSourceService) ResolveResourceAncestors(
 
 // ManualSync triggers an immediate sync for a data source
 func (s *DataSourceService) ManualSync(ctx context.Context, dsID string) (*types.SyncLog, error) {
+	return s.ManualSyncWithOptions(ctx, dsID, types.ManualSyncOptions{})
+}
+func (s *DataSourceService) ManualSyncWithOptions(ctx context.Context, dsID string, opts types.ManualSyncOptions) (*types.SyncLog, error) {
+	if opts.MaxItems < 0 {
+		return nil, errors.New("max_items cannot be negative")
+	}
+	running, err := s.syncLogRepo.HasRunningSync(ctx, dsID)
+	if err != nil {
+		return nil, err
+	}
+	if running {
+		return nil, types.ErrSyncAlreadyRunning
+	}
 	ds, err := s.GetDataSource(ctx, dsID)
 	if err != nil {
 		return nil, err
@@ -526,7 +542,7 @@ func (s *DataSourceService) ManualSync(ctx context.Context, dsID string) (*types
 		StartedAt:    time.Now().UTC(),
 	}
 
-	if err := s.syncLogRepo.Create(ctx, syncLog); err != nil {
+	if err := datasource.CreateSyncLogIfIdle(ctx, s.syncLogRepo, syncLog); err != nil {
 		logger.Errorf(ctx, "failed to create sync log: %v", err)
 		return nil, err
 	}
@@ -536,7 +552,8 @@ func (s *DataSourceService) ManualSync(ctx context.Context, dsID string) (*types
 		DataSourceID: dsID,
 		TenantID:     ds.TenantID,
 		SyncLogID:    syncLog.ID,
-		ForceFull:    false,
+		ForceFull:    opts.ForceFull,
+		MaxItems:     opts.MaxItems,
 		Initiator:    types.TaskInitiatorFromContext(ctx),
 		Trigger:      "manual",
 		Language:     types.LanguageFromContextOrDefault(ctx),
@@ -688,6 +705,9 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 	// Canceled rounds were stopped on purpose and have no completion write to
 	// verify. Keep recognizing them before the data-source lookup so deletion
 	// cannot rewrite the log.
+	if res, _ := syncLog.ParseResult(); res != nil && res.AsyncParse != nil && res.AsyncParse.EnumerationDone {
+		return nil
+	}
 	if syncLog.Status == types.SyncLogStatusCanceled {
 		logger.Infof(ctx, "sync log already finished, skipping replay: ds=%s syncLog=%s status=%s",
 			payload.DataSourceID, payload.SyncLogID, syncLog.Status)
@@ -769,6 +789,9 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		_ = s.dsRepo.UpdateSyncState(ctx, ds)
 		return err
 	}
+	if _, ok := s.syncLogRepo.(interfaces.AsyncParseSyncLogRepository); ok {
+		ctx = types.WithAsyncParseTracker(types.WithSyncLogID(types.WithDataSourceID(ctx, ds.ID), syncLog.ID), &types.AsyncParseTracker{})
+	}
 	// Streaming path: connectors that support it interleave fetch→ingest→
 	// checkpoint so a large sync bounds memory and resumes after a timeout
 	// instead of restarting (Tencent/WeKnora#2136). Others fall back below.
@@ -827,6 +850,10 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		return fetchErr
 	}
 
+	if payload.MaxItems > 0 && len(items) > payload.MaxItems {
+		items = items[:payload.MaxItems]
+		nextCursor = nil
+	}
 	// Process fetched items and write to knowledge base
 	result := &types.SyncResult{
 		Total: len(items),
@@ -1177,17 +1204,15 @@ func (s *DataSourceService) applyFetchedItem(
 		return false, nil
 	}
 
+	if errMsg, hasErr := item.Metadata["error"]; hasErr {
+		logger.Warnf(ctx, "item %q (external_id=%s) fetch failed: %s", item.Title, item.ExternalID, errMsg)
+		result.Failed++
+		recordSyncError(result, fetchFailureSyncError(item, errMsg))
+		return item.Metadata["error_reason_code"] == "dingtalk_document_too_large", nil
+	}
 	if len(item.Content) == 0 && item.URL == "" {
-		// Check if this is an error item from the connector (failed to fetch content)
-		if errMsg, hasErr := item.Metadata["error"]; hasErr {
-			logger.Warnf(ctx, "item %q (external_id=%s) fetch failed: %s", item.Title, item.ExternalID, errMsg)
-			result.Failed++
-			recordSyncError(result, fetchFailureSyncError(item, errMsg))
-			return item.Metadata["error_reason_code"] == "dingtalk_document_too_large", nil
-		} else {
-			logger.Infof(ctx, "skipping item %q (external_id=%s): no content or URL", item.Title, item.ExternalID)
-			result.Skipped++
-		}
+		logger.Infof(ctx, "skipping item %q (external_id=%s): no content or URL", item.Title, item.ExternalID)
+		result.Skipped++
 		return false, nil
 	}
 
@@ -1357,7 +1382,11 @@ const maxConsecutiveIsolatedIngestFailures = 10
 // streamSyncHandler adapts a streaming fetch to the knowledge-base ingest path.
 // Emit ingests each item as it arrives (bounding memory) and Checkpoint persists
 // the connector cursor plus live progress counts at page boundaries.
+var errMaxSyncItems = errors.New("manual sync item limit reached")
+
 type streamSyncHandler struct {
+	maxItems  int
+	limited   bool
 	svc       *DataSourceService
 	ds        *types.DataSource
 	tagIDs    []string
@@ -1393,6 +1422,10 @@ func (h *streamSyncHandler) Emit(ctx context.Context, item types.FetchedItem) er
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if h.maxItems > 0 && h.result.Total >= h.maxItems {
+		h.limited = true
+		return errMaxSyncItems
 	}
 	h.result.Total++
 	failedBefore := h.result.Failed
@@ -1430,7 +1463,7 @@ func (h *streamSyncHandler) Checkpoint(ctx context.Context, cursor *types.SyncCu
 	if h.ingestErr != nil {
 		return h.ingestErr
 	}
-	if cursor == nil {
+	if cursor == nil || h.limited {
 		return nil
 	}
 	cursorJSON, err := cursor.ToJSON()
@@ -1442,6 +1475,10 @@ func (h *streamSyncHandler) Checkpoint(ctx context.Context, cursor *types.SyncCu
 		return err
 	}
 
+	// A parse worker can already have written a result. Do not overwrite it with a stale snapshot.
+	if t := types.AsyncParseTrackerFromContext(ctx); t != nil && t.Enqueued() > 0 {
+		return nil
+	}
 	// Best-effort live progress; a failure here must not abort the sync.
 	h.syncLog.ItemsTotal = h.result.Total
 	h.syncLog.ItemsCreated = h.result.Created
@@ -1519,6 +1556,7 @@ func (s *DataSourceService) processSyncStreaming(
 	}
 	result := &types.SyncResult{}
 	handler := &streamSyncHandler{
+		maxItems:            payload.MaxItems,
 		svc:                 s,
 		ds:                  ds,
 		tagIDs:              autoTagIDs,
@@ -1552,6 +1590,10 @@ func (s *DataSourceService) processSyncStreaming(
 		}
 	}
 	nextCursor, fetchErr := streamingFetch(ctx, sc, config, forceFull, startCursor, fullBaseline, handler)
+	if handler.limited && (errors.Is(fetchErr, errMaxSyncItems) || fetchErr == nil) {
+		fetchErr = nil
+		nextCursor = nil
+	}
 	abortErrMsg := ""
 	if handler.ingestErr != nil {
 		// Do not publish a final cursor even if the connector ignored an Emit error.
@@ -1616,7 +1658,7 @@ func (s *DataSourceService) processSyncStreaming(
 	// The upgraded full pass succeeded (success or partial — per-document
 	// failures are a normal retryable condition): retire the marker so it
 	// never fires again. Failed runs returned earlier and keep it.
-	if resyncRequired(config) {
+	if !handler.limited && resyncRequired(config) {
 		s.clearResyncMarker(ctx, ds)
 	}
 	logger.Infof(ctx, "streaming sync completed: ds=%s created=%d updated=%d deleted=%d skipped=%d failed=%d",
@@ -1690,7 +1732,16 @@ func (s *DataSourceService) updateSyncRunResult(
 	syncLog.FinishedAt = timePtr(time.Now().UTC())
 	syncLog.ErrorMessage = errorMessage
 	syncLog.Result = resultJSON
-	logErr := s.syncLogRepo.UpdateResult(ctx, syncLog)
+	var logErr error
+	if t := types.AsyncParseTrackerFromContext(ctx); t != nil && t.Enqueued() > 0 && status != types.SyncLogStatusFailed {
+		// Publish the source cursor before the atomic finalizer, which also mirrors the result onto the source.
+		if err := s.dsRepo.UpdateSyncState(ctx, ds); err != nil {
+			return err
+		}
+		_, err := s.syncLogRepo.(interfaces.AsyncParseSyncLogRepository).FinalizeAsyncEnumeration(ctx, syncLog.ID, result, t.Enqueued())
+		return err
+	}
+	logErr = s.syncLogRepo.UpdateResult(ctx, syncLog)
 	if logErr != nil {
 		logger.Errorf(ctx, "failed to update sync log: %v", logErr)
 	}

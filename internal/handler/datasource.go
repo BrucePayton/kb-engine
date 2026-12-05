@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -435,6 +437,8 @@ type resolveAncestorsRequest struct {
 }
 
 // ManualSync godoc
+// @Param options body types.ManualSyncOptions false "Sync options"
+// @Failure 409 {object} map[string]string
 // @Summary 同步数据源
 // @Description Trigger an immediate sync for a data source
 // @Tags DataSource
@@ -459,7 +463,18 @@ func (h *DataSourceHandler) ManualSync(c *gin.Context) {
 		return
 	}
 
-	syncLog, err := h.service.ManualSync(ctx, id)
+	var opts types.ManualSyncOptions
+	if c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&opts); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(400, gin.H{"error": "invalid sync options"})
+			return
+		}
+	}
+	syncLog, err := h.service.ManualSyncWithOptions(ctx, id, opts)
+	if errors.Is(err, types.ErrSyncAlreadyRunning) {
+		c.JSON(409, gin.H{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return

@@ -136,6 +136,12 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// Core infrastructure configuration
 	logger.Debugf(ctx, "[Container] Registering core infrastructure...")
 	must(container.Provide(config.LoadConfig))
+	must(container.Invoke(func(cfg *config.Config) {
+		if cfg.DocumentProcessing != nil && cfg.DocumentProcessing.DSC != nil {
+			d := cfg.DocumentProcessing.DSC
+			docparser.ConfigureDSC(docparser.DSCConfig{Enabled: d.Enabled, URL: d.URL, APIKey: d.APIKey, Timeout: time.Duration(d.TimeoutSeconds) * time.Second, InlineMaxBytes: d.InlineMaxBytes, StreamMaxBytes: d.StreamMaxBytes})
+		}
+	}))
 	must(container.Provide(initLangfuse))
 	must(container.Provide(initDatabase))
 	must(container.Provide(initFileService))
@@ -532,6 +538,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		must(container.Provide(router.NewEnrichmentAsynqServer, dig.Name("enrichmentAsynqServer")))
 		must(container.Provide(router.NewMaintenanceAsynqServer, dig.Name("maintenanceAsynqServer")))
 		must(container.Provide(router.NewSharedAsynqServer, dig.Name("sharedAsynqServer")))
+		must(container.Provide(router.NewIngestBatchAsynqServer, dig.Name("ingestBatchAsynqServer")))
 		must(container.Provide(router.NewWikiAsynqServer, dig.Name("wikiAsynqServer")))
 		// Asynq inspector for cancel-by-knowledge-id (best-effort
 		// dequeue of pending/scheduled/retry tasks + active-task cancel).

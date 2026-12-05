@@ -127,3 +127,21 @@ func newIngestAckHarness(t *testing.T, streaming bool) *ingestAckHarness {
 	require.NoError(t, err)
 	return &ingestAckHarness{h, c, sink, asynq.NewTask(types.TypeDataSourceSync, payload)}
 }
+
+func TestManualMaxItemsPreservesUnconsumedCursor(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprint(stream), func(t *testing.T) {
+			h := newIngestAckHarness(t, stream)
+			var p types.DataSourceSyncPayload
+			require.NoError(t, json.Unmarshal(h.task.Payload(), &p))
+			p.MaxItems = 1
+			b, err := json.Marshal(p)
+			require.NoError(t, err)
+			require.NoError(t, h.svc.ProcessSync(context.Background(), asynq.NewTask(types.TypeDataSourceSync, b)))
+			require.Equal(t, []string{"first"}, h.sink.attempted)
+			cursor, err := h.ds.ParseSyncCursor()
+			require.NoError(t, err)
+			require.LessOrEqual(t, ingestAckOffset(cursor), 1)
+		})
+	}
+}

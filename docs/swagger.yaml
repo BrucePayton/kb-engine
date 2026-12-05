@@ -6241,6 +6241,13 @@ definitions:
         type: string
         x-agent: true
     type: object
+  github_com_Tencent_WeKnora_internal_types.ManualSyncOptions:
+    properties:
+      force_full:
+        type: boolean
+      max_items:
+        type: integer
+    type: object
   github_com_Tencent_WeKnora_internal_types.MatchType:
     enum:
     - 0
@@ -18271,6 +18278,11 @@ paths:
     post:
       description: Trigger an immediate sync for a data source
       parameters:
+      - description: Sync options
+        in: body
+        name: options
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ManualSyncOptions'
       - description: Data source ID
         in: path
         name: id
@@ -18284,6 +18296,12 @@ paths:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.SyncLog'
         "400":
           description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: Conflict
           schema:
             additionalProperties:
               type: string

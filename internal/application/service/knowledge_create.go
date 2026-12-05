@@ -23,6 +23,21 @@ import (
 	"github.com/hibiken/asynq"
 )
 
+// SyncLogRepositoryConsumer allows wiring SyncLogRepository into KnowledgeService
+// without changing the NewKnowledgeService constructor signature.
+type SyncLogRepositoryConsumer interface {
+	SetSyncLogRepository(repo interfaces.SyncLogRepository)
+}
+
+// SyncLogRepositoryProvider exposes the wired SyncLogRepository (if any) to
+// infrastructure callers such as the Asynq dead-letter callback.
+type SyncLogRepositoryProvider interface {
+	GetSyncLogRepository() interfaces.SyncLogRepository
+}
+
+func (s *knowledgeService) SetSyncLogRepository(repo interfaces.SyncLogRepository) { s.syncLogs = repo }
+func (s *knowledgeService) GetSyncLogRepository() interfaces.SyncLogRepository     { return s.syncLogs }
+
 // CreateKnowledgeFromFile creates a knowledge entry from an uploaded file
 func (s *knowledgeService) CreateKnowledgeFromFile(ctx context.Context,
 	kbID string, file *multipart.FileHeader, metadata map[string]string, enableMultimodel *bool,
@@ -242,6 +257,7 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	dataSourceID, syncLogID := types.DataSourceIDFromContext(ctx), types.SyncLogIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
@@ -253,6 +269,8 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		EnableQuestionGeneration: enableQuestionGeneration,
 		QuestionCount:            questionCount,
 		Language:                 lang,
+		DataSourceID:             dataSourceID,
+		SyncLogID:                syncLogID,
 	}
 
 	langfuse.InjectTracing(ctx, &taskPayload)
@@ -260,31 +278,47 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	if err != nil {
 		logger.Errorf(ctx, "Failed to marshal document process task payload: %v", err)
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
+		if syncLogID != "" {
+			types.AsyncParseTrackerFromContext(ctx).RecordEnqueueFailed()
+		}
 		recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
 				"title": knowledge.Title, "source_type": "file", "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
 		// 即使入队失败，也返回knowledge，因为文件已保存
+		if syncLogID != "" {
+			return knowledge, err
+		}
 		return knowledge, nil
 	}
 
+	taskType, taskOpts := documentProcessTaskRoute(s.config, taskPayload)
 	task := asynq.NewTask(
-		types.TypeDocumentProcess,
+		taskType,
 		payloadBytes,
-		documentProcessTaskOptions(s.config, asynq.MaxRetry(3))...,
+		taskOpts...,
 	)
 	info, err := s.task.Enqueue(task)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to enqueue document process task: %v", err)
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
+		if syncLogID != "" {
+			types.AsyncParseTrackerFromContext(ctx).RecordEnqueueFailed()
+		}
 		recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
 				"title": knowledge.Title, "source_type": "file", "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
 		// 即使入队失败，也返回knowledge，因为文件已保存
+		if syncLogID != "" {
+			return knowledge, err
+		}
 		return knowledge, nil
+	}
+	if syncLogID != "" && s.GetSyncLogRepository() != nil {
+		types.AsyncParseTrackerFromContext(ctx).RecordEnqueued()
 	}
 	recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 		"knowledge", knowledge.ID, types.AuditOutcomeAccepted, map[string]any{
@@ -453,6 +487,7 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	dataSourceID, syncLogID := types.DataSourceIDFromContext(ctx), types.SyncLogIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
@@ -462,6 +497,8 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 		EnableQuestionGeneration: enableQuestionGeneration,
 		QuestionCount:            questionCount,
 		Language:                 lang,
+		DataSourceID:             dataSourceID,
+		SyncLogID:                syncLogID,
 	}
 
 	langfuse.InjectTracing(ctx, &taskPayload)
@@ -469,29 +506,45 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 	if err != nil {
 		logger.Errorf(ctx, "Failed to marshal URL process task payload: %v", err)
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
+		if syncLogID != "" {
+			types.AsyncParseTrackerFromContext(ctx).RecordEnqueueFailed()
+		}
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
 				"title": knowledge.Title, "source_type": "url", "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
+		if syncLogID != "" {
+			return knowledge, err
+		}
 		return knowledge, nil
 	}
 
+	taskType, taskOpts := documentProcessTaskRoute(s.config, taskPayload)
 	task := asynq.NewTask(
-		types.TypeDocumentProcess,
+		taskType,
 		payloadBytes,
-		documentProcessTaskOptions(s.config, asynq.MaxRetry(3))...,
+		taskOpts...,
 	)
 	info, err := s.task.Enqueue(task)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to enqueue URL process task: %v", err)
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
+		if syncLogID != "" {
+			types.AsyncParseTrackerFromContext(ctx).RecordEnqueueFailed()
+		}
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
 				"title": knowledge.Title, "source_type": "url", "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
+		if syncLogID != "" {
+			return knowledge, err
+		}
 		return knowledge, nil
+	}
+	if syncLogID != "" && s.GetSyncLogRepository() != nil {
+		types.AsyncParseTrackerFromContext(ctx).RecordEnqueued()
 	}
 	recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 		"knowledge", knowledge.ID, types.AuditOutcomeAccepted, map[string]any{
@@ -695,6 +748,7 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	dataSourceID, syncLogID := types.DataSourceIDFromContext(ctx), types.SyncLogIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
@@ -706,6 +760,8 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 		EnableQuestionGeneration: enableQuestionGeneration,
 		QuestionCount:            questionCount,
 		Language:                 lang,
+		DataSourceID:             dataSourceID,
+		SyncLogID:                syncLogID,
 	}
 
 	langfuse.InjectTracing(ctx, &taskPayload)
@@ -713,29 +769,45 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 	if err != nil {
 		logger.Errorf(ctx, "Failed to marshal file URL process task payload: %v", err)
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
+		if syncLogID != "" {
+			types.AsyncParseTrackerFromContext(ctx).RecordEnqueueFailed()
+		}
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
 				"title": knowledge.Title, "source_type": "file_url", "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
+		if syncLogID != "" {
+			return knowledge, err
+		}
 		return knowledge, nil
 	}
 
+	taskType, taskOpts := documentProcessTaskRoute(s.config, taskPayload)
 	task := asynq.NewTask(
-		types.TypeDocumentProcess,
+		taskType,
 		payloadBytes,
-		documentProcessTaskOptions(s.config)...,
+		taskOpts...,
 	)
 	info, err := s.task.Enqueue(task)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to enqueue file URL process task: %v", err)
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
+		if syncLogID != "" {
+			types.AsyncParseTrackerFromContext(ctx).RecordEnqueueFailed()
+		}
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
 				"title": knowledge.Title, "source_type": "file_url", "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
+		if syncLogID != "" {
+			return knowledge, err
+		}
 		return knowledge, nil
+	}
+	if syncLogID != "" && s.GetSyncLogRepository() != nil {
+		types.AsyncParseTrackerFromContext(ctx).RecordEnqueued()
 	}
 	recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 		"knowledge", knowledge.ID, types.AuditOutcomeAccepted, map[string]any{

@@ -18,22 +18,23 @@ import (
 
 // Config 应用程序总配置
 type Config struct {
-	Conversation    *ConversationConfig    `yaml:"conversation"     json:"conversation"`
-	Server          *ServerConfig          `yaml:"server"           json:"server"`
-	KnowledgeBase   *KnowledgeBaseConfig   `yaml:"knowledge_base"   json:"knowledge_base"`
-	Tenant          *TenantConfig          `yaml:"tenant"           json:"tenant"`
-	Auth            *AuthConfig            `yaml:"auth"             json:"auth"`
-	Audit           *AuditConfig           `yaml:"audit"            json:"audit"`
-	OIDCAuth        *OIDCAuthConfig        `yaml:"oidc_auth"        json:"oidc_auth"`
-	Models          []ModelConfig          `yaml:"models"           json:"models"`
-	VectorDatabase  *VectorDatabaseConfig  `yaml:"vector_database"  json:"vector_database"`
-	DocReader       *DocReaderConfig       `yaml:"docreader"        json:"docreader"`
-	StreamManager   *StreamManagerConfig   `yaml:"stream_manager"   json:"stream_manager"`
-	ExtractManager  *ExtractManagerConfig  `yaml:"extract"          json:"extract"`
-	WebSearch       *WebSearchConfig       `yaml:"web_search"       json:"web_search"`
-	PromptTemplates *PromptTemplatesConfig `yaml:"prompt_templates" json:"prompt_templates"`
-	IM              *IMConfig              `yaml:"im"               json:"im"`
-	Agent           *AgentConfig           `yaml:"agent"            json:"agent"`
+	Conversation       *ConversationConfig       `yaml:"conversation"     json:"conversation"`
+	Server             *ServerConfig             `yaml:"server"           json:"server"`
+	KnowledgeBase      *KnowledgeBaseConfig      `yaml:"knowledge_base"   json:"knowledge_base"`
+	Tenant             *TenantConfig             `yaml:"tenant"           json:"tenant"`
+	Auth               *AuthConfig               `yaml:"auth"             json:"auth"`
+	Audit              *AuditConfig              `yaml:"audit"            json:"audit"`
+	OIDCAuth           *OIDCAuthConfig           `yaml:"oidc_auth"        json:"oidc_auth"`
+	Models             []ModelConfig             `yaml:"models"           json:"models"`
+	VectorDatabase     *VectorDatabaseConfig     `yaml:"vector_database"  json:"vector_database"`
+	DocReader          *DocReaderConfig          `yaml:"docreader"           json:"docreader"`
+	DocumentProcessing *DocumentProcessingConfig `yaml:"document_processing" json:"document_processing"`
+	StreamManager      *StreamManagerConfig      `yaml:"stream_manager"      json:"stream_manager"`
+	ExtractManager     *ExtractManagerConfig     `yaml:"extract"          json:"extract"`
+	WebSearch          *WebSearchConfig          `yaml:"web_search"       json:"web_search"`
+	PromptTemplates    *PromptTemplatesConfig    `yaml:"prompt_templates" json:"prompt_templates"`
+	IM                 *IMConfig                 `yaml:"im"               json:"im"`
+	Agent              *AgentConfig              `yaml:"agent"            json:"agent"`
 	// FrontendBaseURL is the externally-visible origin of the SPA, used
 	// to compose absolute share-link URLs. Empty falls back to a host-
 	// relative URL ("/register?token=…") which the SPA then resolves
@@ -152,6 +153,27 @@ type DocReaderConfig struct {
 	Addr string `yaml:"addr" json:"addr"`
 	// Transport: "grpc" (default) or "http"
 	Transport string `yaml:"transport" json:"transport"`
+}
+
+// DocumentProcessingConfig configures external stateless document processing engines.
+type DocumentProcessingConfig struct {
+	DSC *DSCDocumentProcessingConfig `yaml:"dsc" json:"dsc"`
+}
+
+// DSCDocumentProcessingConfig configures the trusted server-side DSC Document Processing V2 endpoint.
+// Server-configured URLs bypass tenant parser_engine_overrides SSRF checks.
+type DSCDocumentProcessingConfig struct {
+	Enabled        bool   `yaml:"enabled"          json:"enabled"`
+	URL            string `yaml:"url"              json:"url"`
+	APIKey         string `yaml:"api_key"          json:"-"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"  json:"timeout_seconds"`
+	InlineMaxBytes int64  `yaml:"inline_max_bytes" json:"inline_max_bytes"`
+	StreamMaxBytes int64  `yaml:"stream_max_bytes" json:"stream_max_bytes"`
+}
+
+// IsEnabled reports whether DSC document processing is enabled and configured with a URL.
+func (c *DSCDocumentProcessingConfig) IsEnabled() bool {
+	return c != nil && c.Enabled && strings.TrimSpace(c.URL) != ""
 }
 
 type VectorDatabaseConfig struct {
@@ -661,6 +683,7 @@ func LoadConfig() (*Config, error) {
 	applyOIDCEnvOverrides(&cfg)
 	applyAgentEnvOverrides(&cfg)
 	applyKnowledgeBaseEnvOverrides(&cfg)
+	applyDocumentProcessingEnvOverrides(&cfg)
 	applyNetworkEnvOverrides()
 	applyAuthAndTenantDefaults(&cfg)
 	applyAuditDefaults(&cfg)
@@ -854,6 +877,62 @@ func applyKnowledgeBaseEnvOverrides(cfg *Config) {
 	if value := strings.TrimSpace(os.Getenv("WEKNORA_DOCREADER_CALL_TIMEOUT")); value != "" {
 		if d, err := time.ParseDuration(value); err == nil && d > 0 {
 			cfg.KnowledgeBase.DocReaderCallTimeout = d
+		}
+	}
+}
+
+const (
+	defaultDSCDocProcTimeoutSeconds = 180
+	defaultDSCDocProcInlineMaxBytes = 4 * 1024 * 1024  // 4 MiB
+	defaultDSCDocProcStreamMaxBytes = 50 * 1024 * 1024 // 50 MiB
+)
+
+func applyDocumentProcessingEnvOverrides(cfg *Config) {
+	if cfg.DocumentProcessing == nil {
+		cfg.DocumentProcessing = &DocumentProcessingConfig{}
+	}
+	if cfg.DocumentProcessing.DSC == nil {
+		cfg.DocumentProcessing.DSC = &DSCDocumentProcessingConfig{}
+	}
+	dsc := cfg.DocumentProcessing.DSC
+
+	if dsc.TimeoutSeconds <= 0 {
+		dsc.TimeoutSeconds = defaultDSCDocProcTimeoutSeconds
+	}
+	if dsc.InlineMaxBytes <= 0 {
+		dsc.InlineMaxBytes = defaultDSCDocProcInlineMaxBytes
+	}
+	if dsc.StreamMaxBytes <= 0 {
+		dsc.StreamMaxBytes = defaultDSCDocProcStreamMaxBytes
+	}
+
+	if value := strings.TrimSpace(os.Getenv("DSC_DOCUMENT_PROCESSING_URL")); value != "" {
+		dsc.URL = strings.TrimRight(value, "/")
+		dsc.Enabled = true
+	} else if dsc.URL != "" {
+		dsc.URL = strings.TrimRight(strings.TrimSpace(dsc.URL), "/")
+	}
+	if value := strings.TrimSpace(os.Getenv("DSC_DOCUMENT_PROCESSING_ENABLED")); value != "" {
+		if enabled, err := strconv.ParseBool(value); err == nil {
+			dsc.Enabled = enabled
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("DSC_DOCUMENT_PROCESSING_API_KEY")); value != "" {
+		dsc.APIKey = value
+	}
+	if value := strings.TrimSpace(os.Getenv("DSC_DOCUMENT_PROCESSING_TIMEOUT_S")); value != "" {
+		if sec, err := strconv.Atoi(value); err == nil && sec > 0 {
+			dsc.TimeoutSeconds = sec
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("DSC_DOCUMENT_PROCESSING_INLINE_MAX_BYTES")); value != "" {
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil && n > 0 {
+			dsc.InlineMaxBytes = n
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("DSC_DOCUMENT_PROCESSING_STREAM_MAX_BYTES")); value != "" {
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil && n > 0 {
+			dsc.StreamMaxBytes = n
 		}
 	}
 }

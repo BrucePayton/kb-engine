@@ -27,18 +27,29 @@ const (
 	PaddleOCRVLEngineName = "paddleocr_vl"
 	// PaddleOCRVLCloudEngineName is the PaddleOCR-VL AI Studio cloud API.
 	PaddleOCRVLCloudEngineName = "paddleocr_vl_cloud"
+	// DSCEngineName is the stateless DSC Document Processing V2 service.
+	DSCEngineName = "dsc"
 )
 
 func init() {
-	types.SetPreferParserEngine(preferAnydocWhenAvailable)
+	types.SetPreferParserEngine(preferParserEngineWithDSC)
 	RegisterEngine(&builtinEngine{})
 	RegisterEngine(&simpleEngine{})
 	RegisterEngine(&anydocEngine{})
+	RegisterEngine(&dscEngine{})
 	RegisterEngine(&weKnoraCloudEngine{})
 	RegisterEngine(&mineruEngine{})
 	RegisterEngine(&mineruCloudEngine{})
 	RegisterEngine(&paddleOCRVLEngine{})
 	RegisterEngine(&paddleOCRVLCloudEngine{})
+}
+
+func preferParserEngineWithDSC(fileType string) string {
+	ft := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(fileType), "."))
+	if ResolveDSCConfig().IsEnabled() && isDSCSupportedFormat(ft) {
+		return DSCEngineName
+	}
+	return preferAnydocWhenAvailable(ft)
 }
 
 // preferAnydocWhenAvailable is the type-level default override: when the
@@ -298,4 +309,38 @@ func (e *paddleOCRVLCloudEngine) NewReader(
 	_ context.Context, deps ReaderDeps,
 ) (interfaces.DocReader, error) {
 	return NewPaddleOCRVLCloudReader(deps.Overrides), nil
+}
+
+// ---------------------------------------------------------------------------
+// dsc — Trusted server-configured DSC Document Processing V2 client
+// ---------------------------------------------------------------------------
+
+type dscEngine struct{}
+
+func (e *dscEngine) Name() string { return DSCEngineName }
+
+func (e *dscEngine) Description() string {
+	return "DSC stateless document processing V2 service"
+}
+
+func (e *dscEngine) FileTypes(_ bool) []string {
+	return append([]string(nil), dscSupportedFormats...)
+}
+
+func (e *dscEngine) CheckAvailable(_ bool, _ map[string]string) (bool, string) {
+	if ResolveDSCConfig().IsEnabled() {
+		return true, ""
+	}
+	return false, "DSC document processing service not configured"
+}
+
+func (e *dscEngine) NewReader(_ context.Context, deps ReaderDeps) (interfaces.DocReader, error) {
+	cfg := ResolveDSCConfig()
+	if deps.DSC != nil {
+		cfg = normalizeDSCConfig(*deps.DSC)
+	}
+	if !cfg.IsEnabled() {
+		return nil, errEngineUnavailable(DSCEngineName, "DSC document processing service not configured")
+	}
+	return NewDSCReader(cfg)
 }
