@@ -39,6 +39,9 @@ type ReaderDeps struct {
 	// them can hit the database, which most engines never need. Nil, or a
 	// nil return, means the tenant has not configured them.
 	WeKnoraCloudCredentials func(ctx context.Context) *types.WeKnoraCloudCredentials
+	// DSC holds the trusted server-side configuration for DSCParserEngine.
+	// When nil, NewReader falls back to ResolveDSCConfig().
+	DSC *DSCConfig
 }
 
 // localEngines holds all locally registered parser engines, in registration

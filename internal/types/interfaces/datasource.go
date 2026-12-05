@@ -65,6 +65,9 @@ type DataSourceService interface {
 	// ManualSync triggers an immediate sync for a data source
 	ManualSync(ctx context.Context, dsID string) (*types.SyncLog, error)
 
+	// ManualSyncWithOptions triggers an immediate sync with explicit options (e.g. force_full, max_items).
+	ManualSyncWithOptions(ctx context.Context, dsID string, opts types.ManualSyncOptions) (*types.SyncLog, error)
+
 	// PauseDataSource pauses a data source's scheduled syncs
 	PauseDataSource(ctx context.Context, id string) error
 
@@ -143,4 +146,13 @@ type SyncLogRepository interface {
 	// Failed logs of live sources are retained because they may be awaiting retry.
 	// defaultRetentionDays applies to missing sources and unset policies.
 	CleanupOldLogs(ctx context.Context, defaultRetentionDays int) error
+}
+
+// AsyncParseSyncLogRepository extends SyncLogRepository with transactional
+// async document parse tracking and convergence.
+type AsyncParseSyncLogRepository interface {
+	SyncLogRepository
+	RecordAsyncParseOutcome(ctx context.Context, syncLogID string, succeeded bool, itemErr *types.SyncItemError, taskKey ...string) error
+	FinalizeIfDrained(ctx context.Context, syncLogID string) error
+	FinalizeAsyncEnumeration(ctx context.Context, syncLogID string, enumResult *types.SyncResult, asyncEnqueued int) (*types.SyncLog, error)
 }

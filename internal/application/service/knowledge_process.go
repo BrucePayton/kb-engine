@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -4035,7 +4037,7 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 }
 
 // ProcessDocument handles Asynq document processing tasks
-func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) error {
+func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) (outcomeErr error) {
 	var payload types.DocumentProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
 		logger.Errorf(ctx, "failed to unmarshal document process task payload: %v", err)
@@ -4057,6 +4059,33 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 		retryCount, maxRetry = retried, limit
 	}
 	isLastRetry := retryCount >= maxRetry
+	if repo, ok := s.syncLogs.(interfaces.AsyncParseSyncLogRepository); ok && payload.SyncLogID != "" {
+		defer func() {
+			if r := recover(); r != nil {
+				panic(r)
+			} // The worker failure handler records a panic only after retries expire.
+			if outcomeErr != nil && !isLastRetry && !errors.Is(outcomeErr, asynq.SkipRetry) {
+				return
+			}
+			outcomeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			var itemErr *types.SyncItemError
+			if outcomeErr == nil {
+				row, err := s.repo.GetKnowledgeByID(outcomeCtx, payload.TenantID, payload.KnowledgeID)
+				if err != nil && !errors.Is(err, repository.ErrKnowledgeNotFound) {
+					outcomeErr = err
+					return
+				}
+				if row == nil || row.ParseStatus == types.ParseStatusFailed {
+					itemErr = &types.SyncItemError{Title: payload.FileName, Code: "parse_failed", Message: "Document parsing failed"}
+				}
+			} else {
+				itemErr = &types.SyncItemError{Title: payload.FileName, Code: "parse_failed", Message: "Document parsing failed"}
+			}
+			err := repo.RecordAsyncParseOutcome(outcomeCtx, payload.SyncLogID, itemErr == nil, itemErr, fmt.Sprintf("%s:%d", payload.KnowledgeID, payload.Attempt))
+			outcomeErr = errors.Join(outcomeErr, err)
+		}()
+	}
 
 	tenantInfo, err := s.tenantRepo.GetTenantByID(ctx, payload.TenantID)
 	if err != nil {
@@ -4674,14 +4703,64 @@ func (s *knowledgeService) convert(
 	}
 
 	req := &types.ReadRequest{
-		URL:                   payload.URL,
-		Title:                 knowledge.Title,
+		URL:      payload.URL,
+		Title:    knowledge.Title,
+		TenantID: payload.TenantID, KnowledgeBaseID: kb.ID, KnowledgeID: knowledge.ID, DataSourceID: payload.DataSourceID, SyncLogID: payload.SyncLogID, FilePath: payload.FilePath, FileSize: knowledge.FileSize,
 		ParserEngine:          parserEngine,
 		RequestID:             payload.RequestId,
 		ParserEngineOverrides: mergedOverrides,
 	}
 
-	if !isURL {
+	if !isURL && parserEngine == docparser.DSCEngineName {
+		req.FileName = payload.FileName
+		req.FileType = fileType
+		cfg := docparser.ResolveDSCConfig()
+		fs := s.resolveFileServiceForPath(ctx, kb, payload.FilePath)
+		open := func(c context.Context) (io.ReadCloser, error) { return fs.GetFile(c, payload.FilePath) }
+		if req.FileSize > cfg.StreamMaxBytes {
+			key := payload.FilePath
+			if _, inner, ok := types.ParseStorageBackendPath(key); ok {
+				key = inner
+			}
+			if strings.HasPrefix(key, "s3://") || strings.HasPrefix(key, "minio://") {
+				req.StorageKey = key
+			} else {
+				u, err := fs.GetFileURL(ctx, payload.FilePath)
+				if err != nil || !strings.HasPrefix(u, "https://") {
+					return s.failKnowledge(ctx, knowledge, isLastRetry, "large DSC input requires S3 storage or an HTTPS storage reference")
+				}
+				req.StorageKey = u
+			}
+			f, err := open(ctx)
+			if err != nil {
+				return s.failKnowledge(ctx, knowledge, isLastRetry, "open DSC source for checksum: %v", err)
+			}
+			digest := sha256.New()
+			_, err = io.Copy(digest, f)
+			f.Close()
+			if err != nil {
+				return s.failKnowledge(ctx, knowledge, isLastRetry, "checksum DSC source: %v", err)
+			}
+			req.ContentSHA256 = hex.EncodeToString(digest.Sum(nil))
+		} else if req.FileSize > cfg.InlineMaxBytes {
+			req.OpenStream = open
+		} else {
+			f, err := open(ctx)
+			if err != nil {
+				return s.failKnowledge(ctx, knowledge, isLastRetry, "open DSC input: %v", err)
+			}
+			b, err := io.ReadAll(io.LimitReader(f, cfg.InlineMaxBytes+1))
+			f.Close()
+			if err != nil {
+				return s.failKnowledge(ctx, knowledge, isLastRetry, "read DSC input: %v", err)
+			}
+			if int64(len(b)) > cfg.InlineMaxBytes {
+				req.OpenStream = open
+			} else {
+				req.FileContent = b
+			}
+		}
+	} else if !isURL {
 		fileReader, err := s.resolveFileServiceForPath(ctx, kb, payload.FilePath).GetFile(ctx, payload.FilePath)
 		if err != nil {
 			result, taskErr := s.failKnowledge(ctx, knowledge, isLastRetry, "failed to get file: %v", err)
@@ -4718,6 +4797,10 @@ func (s *knowledgeService) convert(
 		result, err = &types.ReadResult{Error: err.Error()}, nil
 	}
 	if err != nil {
+		var pressure *docparser.ErrDocParserRateLimited
+		if !isLastRetry && errors.As(err, &pressure) {
+			return nil, pressure
+		}
 		code, message := docReaderFailure(err)
 		if engineMessage := parseFailureMessageForEngine(parserEngine, err); engineMessage != "" {
 			message = engineMessage

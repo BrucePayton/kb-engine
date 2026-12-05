@@ -14,6 +14,7 @@ func TestQueueDefinitionsAreUniqueAndConsumable(t *testing.T) {
 		WorkerPoolEnrichment:  true,
 		WorkerPoolMaintenance: true,
 		WorkerPoolWiki:        true,
+		WorkerPoolIngestBatch: true,
 	}
 	seen := make(map[string]bool, len(definitions))
 	seenTaskTypes := make(map[string]string)
@@ -79,7 +80,7 @@ func TestQueueMaintenanceKeepsLegacyPhysicalName(t *testing.T) {
 
 func TestEveryAsynqTaskTypeHasADeclaredQueue(t *testing.T) {
 	taskTypes := []string{
-		TypeChunkExtract, TypeDocumentProcess, TypeFAQImport,
+		TypeChunkExtract, TypeDocumentProcess, TypeDataSourceDocumentProcess, TypeFAQImport,
 		TypeQuestionGeneration, TypeSummaryGeneration, TypeKBClone,
 		TypeIndexDelete, TypeKBDelete, TypeKnowledgeListDelete,
 		TypeKnowledgeListReparse, TypeKnowledgeListReembed, TypeKnowledgeMove, TypeDataTableSummary,
@@ -113,8 +114,12 @@ func TestDefaultWorkerPoolConcurrencyIsExplicitBudget(t *testing.T) {
 		t.Fatalf("upstream total = %d, want %d", allocation.UpstreamTotal(), DefaultUpstreamWorkerConcurrency)
 	}
 	if allocation.Core < 1 || allocation.PostProcess < 1 || allocation.Enrichment < 1 ||
-		allocation.Maintenance < 1 || allocation.Shared < 1 || allocation.Wiki < 1 {
+		allocation.Maintenance < 1 || allocation.Shared < 1 || allocation.Wiki < 1 ||
+		allocation.IngestBatch < 1 {
 		t.Fatalf("every pool must have positive explicit capacity: %+v", allocation)
+	}
+	if allocation.IngestBatch != DefaultIngestBatchWorkerConcurrency {
+		t.Fatalf("ingest_batch = %d, want %d", allocation.IngestBatch, DefaultIngestBatchWorkerConcurrency)
 	}
 }
 
@@ -133,5 +138,24 @@ func TestResolveWorkerPoolConcurrencyFallsBackPerPool(t *testing.T) {
 	}
 	if allocation.Shared != DefaultSharedWorkerConcurrency {
 		t.Fatalf("shared = %d, want fallback %d", allocation.Shared, DefaultSharedWorkerConcurrency)
+	}
+}
+
+func TestIngestBatchQueueIsIsolatedAndConfigurable(t *testing.T) {
+	queue, ok := QueueForTaskType(TypeDataSourceDocumentProcess)
+	if !ok || queue != QueueIngestBatch {
+		t.Fatalf("datasource document parsing must use %q, got %q", QueueIngestBatch, queue)
+	}
+	if QueueWeightsForSharedPool()[QueueIngestBatch] != 0 {
+		t.Fatalf("shared pool must not borrow throttled ingest_batch queue")
+	}
+	allocation := ResolveWorkerPoolConcurrency(func(key, env string, fallback int) int {
+		if env == "WEKNORA_ASYNQ_INGEST_BATCH_CONCURRENCY" {
+			return 6
+		}
+		return fallback
+	})
+	if allocation.IngestBatch != 6 {
+		t.Fatalf("ingest_batch = %d, want 6", allocation.IngestBatch)
 	}
 }

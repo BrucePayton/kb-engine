@@ -41,7 +41,7 @@ type datasourceReplacementQueue struct {
 }
 
 func (q *datasourceReplacementQueue) Enqueue(task *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
-	if task.Type() == types.TypeDocumentProcess {
+	if task.Type() == types.TypeDataSourceDocumentProcess {
 		var payload types.DocumentProcessPayload
 		require.NoError(q.t, json.Unmarshal(task.Payload(), &payload))
 		_, err := q.repo.GetKnowledgeByID(context.Background(), 7, q.oldID)
@@ -115,6 +115,7 @@ func TestDataSourceReplacementPreservesOldResourcesOnFailure(t *testing.T) {
 }
 
 func TestDataSourceReplacementCommitsBeforeEnqueueAndCleanup(t *testing.T) {
+	withSSRFWhitelist(t, "example.com") // Synthetic URLs are validated but never fetched.
 	for _, kind := range []string{"file", "url", "file_url"} {
 		t.Run(kind, func(t *testing.T) {
 			h, _, chunks, queue := datasourceReplacementFixture(t)

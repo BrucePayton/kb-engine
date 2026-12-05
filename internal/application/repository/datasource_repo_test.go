@@ -201,3 +201,130 @@ func TestSyncLogRepositoryUpdateResultClearsErrorMessage(t *testing.T) {
 	assert.Equal(t, result.ToString(), stored.Result.ToString())
 	require.NotNil(t, stored.FinishedAt)
 }
+
+func TestSyncLogRepositoryAsyncParseConvergence(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("converges to success when all async parses succeed", func(t *testing.T) {
+		db := setupDataSourceRepoTestDB(t)
+		dsRepo := NewDataSourceRepository(db)
+		logRepo := NewSyncLogRepository(db).(*SyncLogRepository)
+
+		require.NoError(t, dsRepo.Create(ctx, &types.DataSource{
+			ID: "ds-1", TenantID: 1, KnowledgeBaseID: "kb-1", Name: "Feishu", Type: types.ConnectorTypeFeishu,
+		}))
+		require.NoError(t, logRepo.Create(ctx, &types.SyncLog{
+			ID: "log-1", DataSourceID: "ds-1", TenantID: 1, Status: types.SyncLogStatusRunning,
+		}))
+
+		// A redelivered terminal notification before enumeration must only count once.
+		for range 2 {
+			require.NoError(t, logRepo.RecordAsyncParseOutcome(ctx, "log-1", true, nil, "doc-1:1"))
+		}
+
+		// Enumeration finishes with 2 enqueued docs
+		updated, err := logRepo.FinalizeAsyncEnumeration(ctx, "log-1", &types.SyncResult{
+			Total: 2, Created: 2,
+		}, 2)
+		require.NoError(t, err)
+		assert.Equal(t, types.SyncLogStatusRunning, updated.Status)
+		assert.Nil(t, updated.FinishedAt)
+		res, err := updated.ParseResult()
+		require.NoError(t, err)
+		require.NotNil(t, res.AsyncParse)
+		assert.Equal(t, 1, res.AsyncParse.Pending)
+		assert.Equal(t, 1, res.AsyncParse.Succeeded)
+
+		// Worker 2 completes -> drains to success
+		require.NoError(t, logRepo.RecordAsyncParseOutcome(ctx, "log-1", true, nil))
+		stored, err := logRepo.FindByID(ctx, "log-1")
+		require.NoError(t, err)
+		assert.Equal(t, types.SyncLogStatusSuccess, stored.Status)
+		assert.NotNil(t, stored.FinishedAt)
+		assert.Zero(t, stored.ItemsFailed)
+	})
+
+	t.Run("converges to partial on isolated failure and failed when all fail", func(t *testing.T) {
+		db := setupDataSourceRepoTestDB(t)
+		dsRepo := NewDataSourceRepository(db)
+		logRepo := NewSyncLogRepository(db).(*SyncLogRepository)
+
+		require.NoError(t, dsRepo.Create(ctx, &types.DataSource{
+			ID: "ds-2", TenantID: 1, KnowledgeBaseID: "kb-1", Name: "Feishu", Type: types.ConnectorTypeFeishu,
+		}))
+		require.NoError(t, logRepo.Create(ctx, &types.SyncLog{
+			ID: "log-partial", DataSourceID: "ds-2", TenantID: 1, Status: types.SyncLogStatusRunning,
+		}))
+		_, err := logRepo.FinalizeAsyncEnumeration(ctx, "log-partial", &types.SyncResult{Total: 2, Created: 2}, 2)
+		require.NoError(t, err)
+
+		require.NoError(t, logRepo.RecordAsyncParseOutcome(ctx, "log-partial", true, nil))
+		require.NoError(t, logRepo.RecordAsyncParseOutcome(ctx, "log-partial", false, &types.SyncItemError{
+			Title: "bad.doc", Code: "parse_failed", Message: "boom",
+		}))
+
+		stored, err := logRepo.FindByID(ctx, "log-partial")
+		require.NoError(t, err)
+		assert.Equal(t, types.SyncLogStatusPartial, stored.Status)
+		assert.Equal(t, 1, stored.ItemsFailed)
+
+		// All-failed run converges to failed + sets DataSource to error
+		require.NoError(t, logRepo.Create(ctx, &types.SyncLog{
+			ID: "log-all-fail", DataSourceID: "ds-2", TenantID: 1, Status: types.SyncLogStatusRunning,
+		}))
+		_, err = logRepo.FinalizeAsyncEnumeration(ctx, "log-all-fail", &types.SyncResult{Total: 1, Created: 1}, 1)
+		require.NoError(t, err)
+		require.NoError(t, logRepo.RecordAsyncParseOutcome(ctx, "log-all-fail", false, &types.SyncItemError{
+			Title: "only.doc", Code: "parse_failed", Message: "boom",
+		}))
+
+		storedFail, err := logRepo.FindByID(ctx, "log-all-fail")
+		require.NoError(t, err)
+		assert.Equal(t, types.SyncLogStatusFailed, storedFail.Status)
+		ds, err := dsRepo.FindByID(ctx, "ds-2")
+		require.NoError(t, err)
+		assert.Equal(t, types.DataSourceStatusError, ds.Status)
+	})
+
+	t.Run("enforces consecutive async failure circuit breaker of 10", func(t *testing.T) {
+		db := setupDataSourceRepoTestDB(t)
+		dsRepo := NewDataSourceRepository(db)
+		logRepo := NewSyncLogRepository(db).(*SyncLogRepository)
+
+		require.NoError(t, dsRepo.Create(ctx, &types.DataSource{
+			ID: "ds-3", TenantID: 1, KnowledgeBaseID: "kb-1", Name: "Feishu", Type: types.ConnectorTypeFeishu,
+		}))
+		require.NoError(t, logRepo.Create(ctx, &types.SyncLog{
+			ID: "log-cb", DataSourceID: "ds-3", TenantID: 1, Status: types.SyncLogStatusRunning,
+		}))
+		_, err := logRepo.FinalizeAsyncEnumeration(ctx, "log-cb", &types.SyncResult{Total: 11, Created: 11}, 11)
+		require.NoError(t, err)
+
+		// 1 success followed by 10 consecutive failures -> status must be failed (not partial)
+		require.NoError(t, logRepo.RecordAsyncParseOutcome(ctx, "log-cb", true, nil))
+		for i := 0; i < 10; i++ {
+			require.NoError(t, logRepo.RecordAsyncParseOutcome(ctx, "log-cb", false, &types.SyncItemError{
+				Title: "doc", Code: "parse_failed", Message: "err",
+			}))
+		}
+
+		stored, err := logRepo.FindByID(ctx, "log-cb")
+		require.NoError(t, err)
+		assert.Equal(t, types.SyncLogStatusFailed, stored.Status)
+		assert.Contains(t, stored.ErrorMessage, "consecutive async parse failure limit")
+	})
+}
+
+func TestManualAndScheduledAdmissionShareOneActiveRun(t *testing.T) {
+	ctx := context.Background()
+	db := setupDataSourceRepoTestDB(t)
+	repo := NewSyncLogRepository(db).(*SyncLogRepository)
+	require.NoError(t, NewDataSourceRepository(db).Create(ctx, &types.DataSource{ID: "src", TenantID: 11, KnowledgeBaseID: "kb", Name: "source", Type: types.ConnectorTypeFeishu}))
+	first := &types.SyncLog{ID: "a", DataSourceID: "src", TenantID: 11, Status: types.SyncLogStatusRunning}
+	next := &types.SyncLog{ID: "b", DataSourceID: "src", TenantID: 11, Status: types.SyncLogStatusRunning}
+	require.NoError(t, repo.CreateIfIdle(ctx, first))
+	require.ErrorIs(t, repo.CreateIfIdle(ctx, next), types.ErrSyncAlreadyRunning)
+	first.Status = types.SyncLogStatusSuccess
+	require.NoError(t, repo.Update(ctx, first))
+	require.NoError(t, repo.CreateIfIdle(ctx, next))
+}

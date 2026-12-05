@@ -1,10 +1,12 @@
 package types
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -14,6 +16,123 @@ import (
 
 // ErrDataSourceSettingsConflict means the saved connector changed during a selection update.
 var ErrDataSourceSettingsConflict = errors.New("data source configuration changed; reload before retrying")
+
+// ErrSyncAlreadyRunning indicates a sync is already in progress for the data source.
+var ErrSyncAlreadyRunning = errors.New("sync already running")
+
+// MaxConsecutiveAsyncParseFailures caps consecutive async document-parse
+// failures before a SyncLog converges to failed instead of partial.
+const MaxConsecutiveAsyncParseFailures = 10
+
+// ManualSyncOptions controls optional behavior of a manually triggered sync.
+type ManualSyncOptions struct {
+	ForceFull bool `json:"force_full"`
+	MaxItems  int  `json:"max_items,omitempty"`
+}
+
+// AsyncParseSummary tracks asynchronous document parsing tasks enqueued
+// during a datasource sync run.
+type AsyncParseSummary struct {
+	CompletedTasks    map[string]bool `json:"completed_tasks,omitempty"`
+	Pending           int             `json:"pending"`
+	Succeeded         int             `json:"succeeded"`
+	Failed            int             `json:"failed"`
+	Enqueued          int             `json:"enqueued,omitempty"`
+	EnumerationDone   bool            `json:"enumeration_done,omitempty"`
+	ConsecutiveFailed int             `json:"consecutive_failed,omitempty"`
+	CircuitBroken     bool            `json:"circuit_broken,omitempty"`
+}
+
+type syncLogIDContextKey struct{}
+type dataSourceIDContextKey struct{}
+type asyncParseTrackerContextKey struct{}
+
+// WithSyncLogID attaches the active SyncLog ID to ctx for downstream knowledge creation.
+func WithSyncLogID(ctx context.Context, syncLogID string) context.Context {
+	if syncLogID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, syncLogIDContextKey{}, syncLogID)
+}
+
+// SyncLogIDFromContext returns the active SyncLog ID if present.
+func SyncLogIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(syncLogIDContextKey{}).(string)
+	return v
+}
+
+// WithDataSourceID attaches the active DataSource ID to ctx for downstream knowledge creation.
+func WithDataSourceID(ctx context.Context, dataSourceID string) context.Context {
+	if dataSourceID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, dataSourceIDContextKey{}, dataSourceID)
+}
+
+// DataSourceIDFromContext returns the active DataSource ID if present.
+func DataSourceIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(dataSourceIDContextKey{}).(string)
+	return v
+}
+
+// AsyncParseTracker counts async document-parse tasks enqueued during a sync run.
+type AsyncParseTracker struct {
+	enqueued      atomic.Int64
+	enqueueFailed atomic.Int64
+}
+
+// RecordEnqueued increments the count of async parse tasks successfully enqueued.
+func (t *AsyncParseTracker) RecordEnqueued() {
+	if t != nil {
+		t.enqueued.Add(1)
+	}
+}
+
+// RecordEnqueueFailed increments the count of tasks that failed to enqueue.
+func (t *AsyncParseTracker) RecordEnqueueFailed() {
+	if t != nil {
+		t.enqueueFailed.Add(1)
+	}
+}
+
+// Enqueued returns the total async parse tasks successfully enqueued.
+func (t *AsyncParseTracker) Enqueued() int {
+	if t == nil {
+		return 0
+	}
+	return int(t.enqueued.Load())
+}
+
+// EnqueueFailed returns the total tasks that failed to enqueue.
+func (t *AsyncParseTracker) EnqueueFailed() int {
+	if t == nil {
+		return 0
+	}
+	return int(t.enqueueFailed.Load())
+}
+
+// WithAsyncParseTracker attaches an AsyncParseTracker to ctx.
+func WithAsyncParseTracker(ctx context.Context, tracker *AsyncParseTracker) context.Context {
+	if tracker == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, asyncParseTrackerContextKey{}, tracker)
+}
+
+// AsyncParseTrackerFromContext returns the AsyncParseTracker in ctx, if any.
+func AsyncParseTrackerFromContext(ctx context.Context) *AsyncParseTracker {
+	if ctx == nil {
+		return nil
+	}
+	t, _ := ctx.Value(asyncParseTrackerContextKey{}).(*AsyncParseTracker)
+	return t
+}
 
 // Data source types and constants
 const (
@@ -446,6 +565,9 @@ type SyncResult struct {
 
 	// Per-item source-deletion samples (capped), shown in the sync-log UI.
 	DeletedItems []SyncDeletedItem `json:"deleted_items,omitempty"`
+
+	// AsyncParse tracks asynchronous document parse tasks enqueued during this sync.
+	AsyncParse *AsyncParseSummary `json:"async_parse,omitempty"`
 
 	// Updated cursor for next incremental sync
 	NextCursor *SyncCursor `json:"next_cursor,omitempty"`

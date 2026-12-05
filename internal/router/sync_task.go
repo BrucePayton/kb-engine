@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
+	"os"
 	"reflect"
+	"strconv"
 	"sync"
 	"time"
 	"unsafe"
@@ -26,6 +29,7 @@ type SyncTaskExecutor struct {
 	mu         sync.RWMutex
 	handlers   map[string]func(context.Context, *asynq.Task) error
 	pendingIDs map[string]struct{}
+	batchSlots chan struct{}
 	// onFinalFailure mirrors the asynq dead-letter callback: it runs once a
 	// task exhausts its retries, so a document whose task gave up is marked
 	// failed instead of spinning until the housekeeping sweep.
@@ -33,7 +37,11 @@ type SyncTaskExecutor struct {
 }
 
 func NewSyncTaskExecutor() *SyncTaskExecutor {
-	return &SyncTaskExecutor{
+	limit, err := strconv.Atoi(os.Getenv("WEKNORA_ASYNQ_INGEST_BATCH_CONCURRENCY"))
+	if err != nil || limit <= 0 {
+		limit = types.DefaultIngestBatchWorkerConcurrency
+	}
+	return &SyncTaskExecutor{batchSlots: make(chan struct{}, limit),
 		handlers: make(map[string]func(context.Context, *asynq.Task) error),
 	}
 }
@@ -207,15 +215,25 @@ func (e *SyncTaskExecutor) Enqueue(task *asynq.Task, opts ...asynq.Option) (*asy
 				if backoff > 30*time.Second {
 					backoff = 30 * time.Second
 				}
+				var pressure *docparser.ErrDocParserRateLimited
+				if errors.As(lastErr, &pressure) && pressure.RetryAfter > 0 {
+					backoff = pressure.RetryAfter
+				}
 				logger.Infof(ctx, "[SyncTask] Retrying task type=%s id=%s attempt=%d/%d backoff=%s",
 					task.Type(), taskID, attempt, maxRetry, backoff)
 				time.Sleep(backoff)
 			}
 
+			if task.Type() == types.TypeDataSourceDocumentProcess {
+				e.batchSlots <- struct{}{}
+			}
 			var cancel context.CancelFunc
 			attemptCtx, cancel = options.attemptContext(types.WithTaskRetryMetadata(ctx, attempt, maxRetry))
 			// An unrecovered panic here would take down the whole process.
 			lastErr = asynqdl.CallRecovered(attemptCtx, task, handler)
+			if task.Type() == types.TypeDataSourceDocumentProcess {
+				<-e.batchSlots
+			}
 			cancel()
 			if lastErr == nil {
 				logger.Infof(ctx, "[SyncTask] Task completed type=%s id=%s elapsed=%v",
@@ -280,6 +298,7 @@ func RegisterSyncHandlers(params SyncTaskParams) {
 	params.Executor.RegisterHandler(types.TypeChunkExtract, params.ChunkExtractor.Handle)
 	params.Executor.RegisterHandler(types.TypeDataTableSummary, params.DataTableSummary.Handle)
 	params.Executor.RegisterHandler(types.TypeDocumentProcess, params.KnowledgeService.ProcessDocument)
+	params.Executor.RegisterHandler(types.TypeDataSourceDocumentProcess, params.KnowledgeService.ProcessDocument)
 	params.Executor.RegisterHandler(types.TypeTemporaryDocumentProcess, params.TemporaryDocument.Process)
 	params.Executor.RegisterHandler(types.TypeManualProcess, params.KnowledgeService.ProcessManualUpdate)
 	params.Executor.RegisterHandler(types.TypeFAQImport, params.KnowledgeService.ProcessFAQImport)

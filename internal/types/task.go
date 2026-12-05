@@ -10,6 +10,7 @@ const (
 	WorkerPoolMaintenance = "maintenance"
 	WorkerPoolShared      = "shared"
 	WorkerPoolWiki        = "wiki"
+	WorkerPoolIngestBatch = "ingest_batch"
 
 	// Upstream defaults are explicit guarantees plus an elastic pool. The
 	// shared pool may consume core and enrichment queues, so idle capacity in
@@ -20,6 +21,7 @@ const (
 	DefaultMaintenanceWorkerConcurrency = 4
 	DefaultSharedWorkerConcurrency      = 6
 	DefaultWikiWorkerConcurrency        = 8
+	DefaultIngestBatchWorkerConcurrency = 4
 	DefaultUpstreamWorkerConcurrency    = DefaultCoreWorkerConcurrency +
 		DefaultPostProcessWorkerConcurrency + DefaultEnrichmentWorkerConcurrency +
 		DefaultMaintenanceWorkerConcurrency + DefaultSharedWorkerConcurrency
@@ -42,6 +44,10 @@ const (
 	QueueSync           = "sync"
 	QueueMaintenance    = "low"
 	QueueWiki           = "wiki"
+	// QueueIngestBatch throttles background datasource document parsing so large
+	// connector syncs do not saturate downstream document processors or starve
+	// interactive uploads.
+	QueueIngestBatch = "ingest_batch"
 	// QueueMemory carries debounced long-term memory distillation. It sits in
 	// the enrichment pool because it is a background LLM call whose latency
 	// nobody is waiting on.
@@ -85,6 +91,7 @@ var queueDefinitions = []QueueDefinition{
 		TypeKnowledgeListDelete, TypeKnowledgeListReparse, TypeKnowledgeListReembed, TypeKnowledgeMove,
 	}},
 	{Name: QueueWiki, Pool: WorkerPoolWiki, Weight: 1, TaskTypes: []string{TypeWikiIngest, TypeWikiFinalize}},
+	{Name: QueueIngestBatch, Pool: WorkerPoolIngestBatch, Weight: 1, TaskTypes: []string{TypeDataSourceDocumentProcess}},
 }
 
 // QueueDefinitions returns a copy so callers cannot mutate global topology.
@@ -146,6 +153,7 @@ type WorkerPoolConcurrency struct {
 	Maintenance int
 	Shared      int
 	Wiki        int
+	IngestBatch int
 }
 
 func DefaultWorkerPoolConcurrency() WorkerPoolConcurrency {
@@ -156,6 +164,7 @@ func DefaultWorkerPoolConcurrency() WorkerPoolConcurrency {
 		Maintenance: DefaultMaintenanceWorkerConcurrency,
 		Shared:      DefaultSharedWorkerConcurrency,
 		Wiki:        DefaultWikiWorkerConcurrency,
+		IngestBatch: DefaultIngestBatchWorkerConcurrency,
 	}
 }
 
@@ -181,6 +190,7 @@ func ResolveWorkerPoolConcurrency(read func(key, env string, fallback int) int) 
 	allocation.Maintenance = positive("asynq.maintenance_concurrency", "WEKNORA_ASYNQ_MAINTENANCE_CONCURRENCY", allocation.Maintenance)
 	allocation.Shared = positive("asynq.shared_concurrency", "WEKNORA_ASYNQ_SHARED_CONCURRENCY", allocation.Shared)
 	allocation.Wiki = positive("asynq.wiki_concurrency", "WEKNORA_WIKI_ASYNQ_CONCURRENCY", allocation.Wiki)
+	allocation.IngestBatch = positive("asynq.ingest_batch_concurrency", "WEKNORA_ASYNQ_INGEST_BATCH_CONCURRENCY", allocation.IngestBatch)
 	return allocation
 }
 
@@ -232,28 +242,29 @@ type WorkerServerStat struct {
 }
 
 const (
-	TypeChunkExtract             = "chunk:extract"
-	TypeDocumentProcess          = "document:process"           // 文档处理任务
-	TypeFAQImport                = "faq:import"                 // FAQ导入任务（包含dry run模式）
-	TypeQuestionGeneration       = "question:generation"        // 问题生成任务
-	TypeSummaryGeneration        = "summary:generation"         // 摘要生成任务
-	TypeKBClone                  = "kb:clone"                   // 知识库复制任务
-	TypeIndexDelete              = "index:delete"               // 索引删除任务
-	TypeKBDelete                 = "kb:delete"                  // 知识库删除任务
-	TypeKnowledgeListDelete      = "knowledge:list_delete"      // 批量删除知识任务
-	TypeKnowledgeListReparse     = "knowledge:list_reparse"     // 批量重解析知识任务
-	TypeKnowledgeListReembed     = "knowledge:list_reembed"     // re-embed stored chunks of a knowledge list
-	TypeKnowledgeMove            = "knowledge:move"             // 知识移动任务
-	TypeDataTableSummary         = "datatable:summary"          // 表格摘要任务
-	TypeImageMultimodal          = "image:multimodal"           // 图片多模态处理任务（OCR + VLM Caption）
-	TypeKnowledgePostProcess     = "knowledge:post_process"     // 知识后处理任务（统一调度）
-	TypeKnowledgeAutoTag         = "knowledge:auto_tag"         // 文档自动关联知识库已有标签
-	TypeKnowledgeBaseProfile     = "kb:profile"                 // 知识库描述（画像）生成任务
-	TypeManualProcess            = "manual:process"             // 手工知识更新任务（cleanup + 重新索引）
-	TypeDataSourceSync           = "datasource:sync"            // 数据源同步任务
-	TypeWikiIngest               = "wiki:ingest"                // Wiki 页面同步任务
-	TypeWikiFinalize             = "wiki:finalize"              // Wiki KB 级收尾任务（防抖：索引重建/死链清理/交叉链接）
-	TypeTemporaryDocumentProcess = "temporary_document:process" // 会话临时文档解析任务
+	TypeChunkExtract              = "chunk:extract"
+	TypeDocumentProcess           = "document:process"           // 文档处理任务
+	TypeDataSourceDocumentProcess = "document:process:batch"     // 数据源批量文档处理任务
+	TypeFAQImport                 = "faq:import"                 // FAQ导入任务（包含dry run模式）
+	TypeQuestionGeneration        = "question:generation"        // 问题生成任务
+	TypeSummaryGeneration         = "summary:generation"         // 摘要生成任务
+	TypeKBClone                   = "kb:clone"                   // 知识库复制任务
+	TypeIndexDelete               = "index:delete"               // 索引删除任务
+	TypeKBDelete                  = "kb:delete"                  // 知识库删除任务
+	TypeKnowledgeListDelete       = "knowledge:list_delete"      // 批量删除知识任务
+	TypeKnowledgeListReparse      = "knowledge:list_reparse"     // 批量重解析知识任务
+	TypeKnowledgeListReembed      = "knowledge:list_reembed"     // re-embed stored chunks of a knowledge list
+	TypeKnowledgeMove             = "knowledge:move"             // 知识移动任务
+	TypeDataTableSummary          = "datatable:summary"          // 表格摘要任务
+	TypeImageMultimodal           = "image:multimodal"           // 图片多模态处理任务（OCR + VLM Caption）
+	TypeKnowledgePostProcess      = "knowledge:post_process"     // 知识后处理任务（统一调度）
+	TypeKnowledgeAutoTag          = "knowledge:auto_tag"         // 文档自动关联知识库已有标签
+	TypeKnowledgeBaseProfile      = "kb:profile"                 // 知识库描述（画像）生成任务
+	TypeManualProcess             = "manual:process"             // 手工知识更新任务（cleanup + 重新索引）
+	TypeDataSourceSync            = "datasource:sync"            // 数据源同步任务
+	TypeWikiIngest                = "wiki:ingest"                // Wiki 页面同步任务
+	TypeWikiFinalize              = "wiki:finalize"              // Wiki KB 级收尾任务（防抖：索引重建/死链清理/交叉链接）
+	TypeTemporaryDocumentProcess  = "temporary_document:process" // 会话临时文档解析任务
 	// TypeMemoryExtract 长期记忆抽取任务（会话轮次防抖后异步执行）
 	TypeMemoryExtract = "memory:extract"
 )
@@ -320,7 +331,9 @@ type DocumentProcessPayload struct {
 	// branch. Asynq retries within an attempt keep the same value so
 	// retried spans overwrite the previous attempt's row rather than
 	// fan out into a new attempt for every retry.
-	Attempt int `json:"attempt,omitempty"`
+	Attempt      int    `json:"attempt,omitempty"`
+	DataSourceID string `json:"data_source_id,omitempty"`
+	SyncLogID    string `json:"sync_log_id,omitempty"`
 }
 
 // FAQImportPayload represents the FAQ import task payload (including dry run mode)

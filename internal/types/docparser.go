@@ -1,6 +1,10 @@
 package types
 
-import "strings"
+import (
+	"context"
+	"io"
+	"strings"
+)
 
 // MaxInlineDocumentImages is the number of Markdown data-URI images the parser
 // stores in one pass. Producers must use a file export when a document exceeds
@@ -8,7 +12,8 @@ import "strings"
 const MaxInlineDocumentImages = 30
 
 // ReadRequest is the unified transport-agnostic request for document reading.
-// Set FileContent for file mode, URL for URL mode.
+// Set FileContent for file mode, OpenStream/StorageKey for zero-copy large files,
+// or URL for URL mode.
 type ReadRequest struct {
 	FileContent           []byte
 	FileName              string
@@ -18,6 +23,16 @@ type ReadRequest struct {
 	ParserEngine          string
 	RequestID             string
 	ParserEngineOverrides map[string]string
+	TenantID              uint64
+	KnowledgeBaseID       string
+	KnowledgeID           string
+	SyncLogID             string
+	DataSourceID          string
+	FilePath              string
+	ContentSHA256         string
+	StorageKey            string
+	FileSize              int64
+	OpenStream            func(ctx context.Context) (io.ReadCloser, error)
 }
 
 // ReadResult is the transport-agnostic result of document reading.

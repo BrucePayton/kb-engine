@@ -4599,6 +4599,14 @@
                 "summary": "同步数据源",
                 "parameters": [
                     {
+                        "description": "Sync options",
+                        "name": "options",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ManualSyncOptions"
+                        }
+                    },
+                    {
                         "type": "string",
                         "x-agent": "data_source_id",
                         "description": "Data source ID",
@@ -4616,6 +4624,15 @@
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -34086,6 +34103,17 @@
                     "description": "Document title.",
                     "type": "string",
                     "x-agent": true
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.ManualSyncOptions": {
+            "type": "object",
+            "properties": {
+                "force_full": {
+                    "type": "boolean"
+                },
+                "max_items": {
+                    "type": "integer"
                 }
             }
         },

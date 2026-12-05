@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"log"
 	"os"
 	"strconv"
@@ -35,6 +37,7 @@ type AsynqTaskParams struct {
 	EnrichmentServer     *asynq.Server `name:"enrichmentAsynqServer"`
 	MaintenanceServer    *asynq.Server `name:"maintenanceAsynqServer"`
 	SharedServer         *asynq.Server `name:"sharedAsynqServer"`
+	BatchServer          *asynq.Server `name:"ingestBatchAsynqServer"`
 	WikiServer           *asynq.Server `name:"wikiAsynqServer"`
 	KnowledgeService     interfaces.KnowledgeService
 	KnowledgeBaseService interfaces.KnowledgeBaseService
@@ -122,6 +125,10 @@ const wikiIngestRetryDelay = 15 * time.Second
 // progress for 7–10 minutes while the orphan lock expires AND the retry
 // schedule catches up.
 func asynqRetryDelayFunc(n int, e error, t *asynq.Task) time.Duration {
+	var pressure *docparser.ErrDocParserRateLimited
+	if errors.As(e, &pressure) && pressure.RetryAfter > 0 {
+		return pressure.RetryAfter
+	}
 	if errors.Is(e, service.ErrWikiIngestConcurrent) {
 		return wikiIngestRetryDelay
 	}
@@ -229,6 +236,9 @@ func NewWikiAsynqServer(svc interfaces.SystemSettingService) *asynq.Server {
 	return newAsynqServer(concurrency, types.QueueWeightsForPool(types.WorkerPoolWiki))
 }
 
+func NewIngestBatchAsynqServer(svc interfaces.SystemSettingService) *asynq.Server {
+	return newAsynqServer(resolveWorkerPoolConcurrency(svc).IngestBatch, types.QueueWeightsForPool(types.WorkerPoolIngestBatch))
+}
 func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 	// Create a new mux and register all handlers
 	mux := asynq.NewServeMux()
@@ -270,6 +280,7 @@ func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 
 	// Register document processing handler
 	mux.HandleFunc(types.TypeDocumentProcess, params.KnowledgeService.ProcessDocument)
+	mux.HandleFunc(types.TypeDataSourceDocumentProcess, params.KnowledgeService.ProcessDocument)
 	mux.HandleFunc(types.TypeTemporaryDocumentProcess, params.TemporaryDocument.Process)
 
 	// Register manual knowledge processing handler (cleanup + re-indexing)
@@ -339,6 +350,7 @@ func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 	runPool("maintenance-pool", params.MaintenanceServer)
 	runPool("shared-pool", params.SharedServer)
 	runPool("wiki-pool", params.WikiServer)
+	runPool("ingest-batch-pool", params.BatchServer)
 	return mux
 }
 
@@ -374,9 +386,10 @@ type deadLetterKnowledgePayload struct {
 // Question/Summary generation are NOT included: they run after parse_status
 // has already become "completed" and have their own status fields.
 var taskTypesAffectingKnowledgeStatus = map[string]struct{}{
-	types.TypeDocumentProcess:      {},
-	types.TypeKnowledgePostProcess: {},
-	types.TypeManualProcess:        {},
+	types.TypeDocumentProcess:           {},
+	types.TypeDataSourceDocumentProcess: {},
+	types.TypeKnowledgePostProcess:      {},
+	types.TypeManualProcess:             {},
 }
 
 // newDeadLetterKnowledgeFailer returns the callback wired into the asynq
@@ -399,6 +412,18 @@ func newDeadLetterKnowledgeFailer(ks interfaces.KnowledgeService, tracker servic
 	return func(ctx context.Context, t *asynq.Task, taskErr error) {
 		if t == nil || taskErr == nil || errors.Is(taskErr, asynq.SkipRetry) {
 			return
+		}
+		if t.Type() == types.TypeDataSourceDocumentProcess {
+			var p types.DocumentProcessPayload
+			if json.Unmarshal(t.Payload(), &p) == nil && p.SyncLogID != "" {
+				if provider, ok := ks.(service.SyncLogRepositoryProvider); ok {
+					if logs, ok := provider.GetSyncLogRepository().(interfaces.AsyncParseSyncLogRepository); ok {
+						if err := logs.RecordAsyncParseOutcome(ctx, p.SyncLogID, false, &types.SyncItemError{Title: p.FileName, Code: "parse_failed", Message: "Document task exhausted retries"}, fmt.Sprintf("%s:%d", p.KnowledgeID, p.Attempt)); err != nil {
+							logger.Errorf(ctx, "dead-letter sync outcome: %v", err)
+						}
+					}
+				}
+			}
 		}
 		if t.Type() == types.TypeKnowledgeListDelete {
 			markKnowledgeListDeleteFailed(ctx, repo, t, taskErr)

@@ -90,6 +90,19 @@ func (s *knowledgeService) ReplaceKnowledgeFromDataSource(ctx context.Context, k
 		return nil, err
 	}
 	replacement := &knowledgeReplacement{previous: previous, metadata: metadata, tagIDs: tagIDs}
+	// Preserve datasource sync context across plan.ctx so replacement tasks
+	// route to QueueIngestBatch and converge SyncLog outcomes.
+	if dsID := types.DataSourceIDFromContext(ctx); dsID != "" {
+		plan.ctx = types.WithDataSourceID(plan.ctx, dsID)
+	} else if metadata["datasource_id"] != "" {
+		plan.ctx = types.WithDataSourceID(plan.ctx, metadata["datasource_id"])
+	}
+	if syncLogID := types.SyncLogIDFromContext(ctx); syncLogID != "" {
+		plan.ctx = types.WithSyncLogID(plan.ctx, syncLogID)
+	}
+	if tracker := types.AsyncParseTrackerFromContext(ctx); tracker != nil {
+		plan.ctx = types.WithAsyncParseTracker(plan.ctx, tracker)
+	}
 	var created *types.Knowledge
 	if len(item.Content) > 0 {
 		file, buildErr := bytesToFileHeader(item.Content, item.FileName)

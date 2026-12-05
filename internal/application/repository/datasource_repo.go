@@ -2,13 +2,16 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DataSourceRepository provides data access for data sources
@@ -181,6 +184,8 @@ type SyncLogRepository struct {
 	db *gorm.DB
 }
 
+var _ interfaces.AsyncParseSyncLogRepository = (*SyncLogRepository)(nil)
+
 // NewSyncLogRepository creates a new sync log repository
 func NewSyncLogRepository(db *gorm.DB) interfaces.SyncLogRepository {
 	return &SyncLogRepository{db: db}
@@ -195,6 +200,24 @@ func (r *SyncLogRepository) Create(ctx context.Context, log *types.SyncLog) erro
 		return err
 	}
 	return nil
+}
+
+// CreateIfIdle serializes admissions against the source, including simultaneous manual and scheduled triggers.
+func (r *SyncLogRepository) CreateIfIdle(ctx context.Context, entry *types.SyncLog) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ds types.DataSource
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ? AND tenant_id = ?", entry.DataSourceID, entry.TenantID).First(&ds).Error; err != nil {
+			return err
+		}
+		active, err := (&SyncLogRepository{db: tx}).HasRunningSync(ctx, entry.DataSourceID)
+		if err != nil {
+			return err
+		}
+		if active {
+			return types.ErrSyncAlreadyRunning
+		}
+		return tx.Create(entry).Error
+	})
 }
 
 // FindByID retrieves a sync log by ID
@@ -390,6 +413,329 @@ func (r *SyncLogRepository) CleanupOldLogs(ctx context.Context, defaultRetention
 		}
 	}
 	return nil
+}
+
+func lockSyncLogForUpdate(tx *gorm.DB, syncLogID string) (*types.SyncLog, error) {
+	var syncLog types.SyncLog
+	q := tx.Where("id = ?", syncLogID)
+	if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := q.First(&syncLog).Error; err != nil {
+		return nil, err
+	}
+	return &syncLog, nil
+}
+
+func parseSyncLogResultOrEmpty(syncLog *types.SyncLog) *types.SyncResult {
+	if syncLog == nil || len(syncLog.Result) == 0 {
+		return &types.SyncResult{}
+	}
+	res, err := syncLog.ParseResult()
+	if err != nil || res == nil {
+		return &types.SyncResult{}
+	}
+	return res
+}
+
+func convergeSyncLogTx(tx *gorm.DB, syncLog *types.SyncLog, res *types.SyncResult) error {
+	var asyncFailed, asyncSucceeded, asyncEnqueued int
+	var circuitBroken bool
+	if res.AsyncParse != nil {
+		asyncFailed = res.AsyncParse.Failed
+		asyncSucceeded = res.AsyncParse.Succeeded
+		asyncEnqueued = res.AsyncParse.Enqueued
+		circuitBroken = res.AsyncParse.CircuitBroken
+	}
+	syncOnlySuccess := max(0, res.Created+res.Updated-asyncEnqueued) + res.Deleted + res.Skipped
+	effectiveSucceeded := syncOnlySuccess + asyncSucceeded
+	totalFailures := res.Failed
+
+	var status, errMsg string
+	switch {
+	case totalFailures == 0 && res.DeletionFailed == 0 && asyncFailed == 0:
+		status = types.SyncLogStatusSuccess
+		errMsg = ""
+	case circuitBroken:
+		status = types.SyncLogStatusFailed
+		errMsg = fmt.Sprintf(
+			"consecutive async parse failure limit (%d) reached; %d document(s) failed to sync",
+			types.MaxConsecutiveAsyncParseFailures, totalFailures,
+		)
+	case effectiveSucceeded == 0 && totalFailures > 0:
+		status = types.SyncLogStatusFailed
+		errMsg = fmt.Sprintf("%d document(s) failed to sync", totalFailures)
+	default:
+		status = types.SyncLogStatusPartial
+		errMsg = fmt.Sprintf("%d document(s) failed to sync", totalFailures)
+		if res.DeletionFailed > 0 {
+			errMsg += fmt.Sprintf("; %d deletion failure(s) will only retry on the next full sync", res.DeletionFailed)
+		}
+	}
+
+	if res.AsyncParse != nil {
+		res.AsyncParse.CompletedTasks = nil
+	}
+	now := time.Now().UTC()
+	resultJSON, err := res.ToJSON()
+	if err != nil {
+		return err
+	}
+
+	syncLog.Status = status
+	syncLog.FinishedAt = &now
+	syncLog.ItemsTotal = res.Total
+	syncLog.ItemsCreated = res.Created
+	syncLog.ItemsUpdated = res.Updated
+	syncLog.ItemsDeleted = res.Deleted
+	syncLog.ItemsSkipped = res.Skipped
+	syncLog.ItemsFailed = totalFailures
+	syncLog.ErrorMessage = errMsg
+	syncLog.Result = resultJSON
+
+	if err := tx.Model(&types.SyncLog{}).
+		Where("id = ?", syncLog.ID).
+		Updates(map[string]interface{}{
+			"status":        syncLog.Status,
+			"finished_at":   syncLog.FinishedAt,
+			"items_total":   syncLog.ItemsTotal,
+			"items_created": syncLog.ItemsCreated,
+			"items_updated": syncLog.ItemsUpdated,
+			"items_deleted": syncLog.ItemsDeleted,
+			"items_skipped": syncLog.ItemsSkipped,
+			"items_failed":  syncLog.ItemsFailed,
+			"error_message": syncLog.ErrorMessage,
+			"result":        syncLog.Result,
+			"updated_at":    now,
+		}).Error; err != nil {
+		return err
+	}
+
+	if tx.Migrator().HasTable(&types.DataSource{}) && syncLog.DataSourceID != "" {
+		dsStatus := gorm.Expr("CASE WHEN status = ? THEN status ELSE ? END",
+			types.DataSourceStatusPaused, types.DataSourceStatusActive)
+		if status == types.SyncLogStatusFailed {
+			dsStatus = gorm.Expr("CASE WHEN status = ? THEN status ELSE ? END",
+				types.DataSourceStatusPaused, types.DataSourceStatusError)
+		}
+		if err := tx.Model(&types.DataSource{}).
+			Where("id = ?", syncLog.DataSourceID).
+			Updates(map[string]interface{}{
+				"status":           dsStatus,
+				"last_sync_result": resultJSON,
+				"error_message":    errMsg,
+				"updated_at":       now,
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecordAsyncParseOutcome atomically records one terminal async parse outcome
+// for syncLogID and converges SyncLog.Status once all enqueued parses drain.
+func (r *SyncLogRepository) RecordAsyncParseOutcome(
+	ctx context.Context, syncLogID string, succeeded bool, itemErr *types.SyncItemError, taskKey ...string,
+) error {
+	if syncLogID == "" {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		syncLog, err := lockSyncLogForUpdate(tx, syncLogID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if syncLog.Status != types.SyncLogStatusRunning {
+			return nil
+		}
+
+		res := parseSyncLogResultOrEmpty(syncLog)
+		if res.AsyncParse == nil {
+			res.AsyncParse = &types.AsyncParseSummary{}
+		}
+		if len(taskKey) > 0 && taskKey[0] != "" {
+			if res.AsyncParse.CompletedTasks == nil {
+				res.AsyncParse.CompletedTasks = map[string]bool{}
+			}
+			if _, exists := res.AsyncParse.CompletedTasks[taskKey[0]]; exists {
+				return nil
+			}
+			res.AsyncParse.CompletedTasks[taskKey[0]] = succeeded
+		}
+		if succeeded {
+			res.AsyncParse.Succeeded++
+			res.AsyncParse.ConsecutiveFailed = 0
+		} else {
+			res.AsyncParse.Failed++
+			res.AsyncParse.ConsecutiveFailed++
+			if res.AsyncParse.ConsecutiveFailed >= types.MaxConsecutiveAsyncParseFailures {
+				res.AsyncParse.CircuitBroken = true
+			}
+			res.Failed++
+			if itemErr != nil && len(res.Errors) < 100 {
+				res.Errors = append(res.Errors, *itemErr)
+			}
+		}
+
+		if res.AsyncParse.EnumerationDone {
+			completed := res.AsyncParse.Succeeded + res.AsyncParse.Failed
+			res.AsyncParse.Pending = max(0, res.AsyncParse.Enqueued-completed)
+			if res.AsyncParse.Pending == 0 {
+				return convergeSyncLogTx(tx, syncLog, res)
+			}
+		}
+
+		resultJSON, err := res.ToJSON()
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		return tx.Model(&types.SyncLog{}).
+			Where("id = ?", syncLog.ID).
+			Updates(map[string]interface{}{
+				"items_failed": res.Failed,
+				"result":       resultJSON,
+				"updated_at":   now,
+			}).Error
+	})
+}
+
+// FinalizeIfDrained transitions a running SyncLog to its terminal state once
+// enumeration has completed and all async parse tasks have finished.
+func (r *SyncLogRepository) FinalizeIfDrained(ctx context.Context, syncLogID string) error {
+	if syncLogID == "" {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		syncLog, err := lockSyncLogForUpdate(tx, syncLogID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if syncLog.Status != types.SyncLogStatusRunning {
+			return nil
+		}
+		res := parseSyncLogResultOrEmpty(syncLog)
+		if res.AsyncParse == nil || !res.AsyncParse.EnumerationDone {
+			return nil
+		}
+		completed := res.AsyncParse.Succeeded + res.AsyncParse.Failed
+		res.AsyncParse.Pending = max(0, res.AsyncParse.Enqueued-completed)
+		if res.AsyncParse.Pending > 0 {
+			return nil
+		}
+		return convergeSyncLogTx(tx, syncLog, res)
+	})
+}
+
+// FinalizeAsyncEnumeration records the enumeration totals and expected async
+// parse count, keeping the SyncLog in "running" until all async tasks drain.
+// Any worker outcomes that finished before enumeration completed are merged.
+func (r *SyncLogRepository) FinalizeAsyncEnumeration(
+	ctx context.Context, syncLogID string, enumResult *types.SyncResult, asyncEnqueued int,
+) (*types.SyncLog, error) {
+	if syncLogID == "" {
+		return nil, errors.New("sync log id is empty")
+	}
+	var updated *types.SyncLog
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		syncLog, err := lockSyncLogForUpdate(tx, syncLogID)
+		if err != nil {
+			return err
+		}
+		existingRes := parseSyncLogResultOrEmpty(syncLog)
+		if syncLog.Status != types.SyncLogStatusRunning || existingRes.AsyncParse != nil && existingRes.AsyncParse.EnumerationDone {
+			updated = syncLog
+			return nil
+		}
+
+		var merged types.SyncResult
+		if enumResult != nil {
+			merged = *enumResult
+			merged.Errors = append([]types.SyncItemError(nil), enumResult.Errors...)
+			merged.DeletedItems = append([]types.SyncDeletedItem(nil), enumResult.DeletedItems...)
+		}
+		merged.Failed += existingRes.Failed
+		for _, e := range existingRes.Errors {
+			if len(merged.Errors) >= 100 {
+				break
+			}
+			merged.Errors = append(merged.Errors, e)
+		}
+
+		ap := &types.AsyncParseSummary{}
+		if existingRes.AsyncParse != nil {
+			*ap = *existingRes.AsyncParse
+		}
+		ap.Enqueued = asyncEnqueued
+		ap.EnumerationDone = true
+		completed := ap.Succeeded + ap.Failed
+		ap.Pending = max(0, asyncEnqueued-completed)
+		merged.AsyncParse = ap
+
+		if ap.Pending == 0 {
+			if err := convergeSyncLogTx(tx, syncLog, &merged); err != nil {
+				return err
+			}
+			updated = syncLog
+			return nil
+		}
+
+		resultJSON, err := json.Marshal(&merged)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		syncLog.Status = types.SyncLogStatusRunning
+		syncLog.FinishedAt = nil
+		syncLog.ItemsTotal = merged.Total
+		syncLog.ItemsCreated = merged.Created
+		syncLog.ItemsUpdated = merged.Updated
+		syncLog.ItemsDeleted = merged.Deleted
+		syncLog.ItemsSkipped = merged.Skipped
+		syncLog.ItemsFailed = merged.Failed
+		syncLog.ErrorMessage = ""
+		syncLog.Result = types.JSON(resultJSON)
+
+		if err := tx.Model(&types.SyncLog{}).
+			Where("id = ?", syncLog.ID).
+			Updates(map[string]interface{}{
+				"status":        syncLog.Status,
+				"finished_at":   nil,
+				"items_total":   syncLog.ItemsTotal,
+				"items_created": syncLog.ItemsCreated,
+				"items_updated": syncLog.ItemsUpdated,
+				"items_deleted": syncLog.ItemsDeleted,
+				"items_skipped": syncLog.ItemsSkipped,
+				"items_failed":  syncLog.ItemsFailed,
+				"error_message": "",
+				"result":        syncLog.Result,
+				"updated_at":    now,
+			}).Error; err != nil {
+			return err
+		}
+		if tx.Migrator().HasTable(&types.DataSource{}) && syncLog.DataSourceID != "" {
+			if err := tx.Model(&types.DataSource{}).
+				Where("id = ?", syncLog.DataSourceID).
+				Updates(map[string]interface{}{
+					"last_sync_result": syncLog.Result,
+					"updated_at":       now,
+				}).Error; err != nil {
+				return err
+			}
+		}
+		updated = syncLog
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // PatchSyncSettings never writes runtime state or fields omitted by the request.

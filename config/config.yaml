@@ -49,6 +49,16 @@ knowledge_base:
   image_processing:
     enable_multimodal: true
 
+# Document processing configuration (overridden by DSC_DOCUMENT_PROCESSING_* env vars)
+document_processing:
+  dsc:
+    enabled: false
+    url: ""
+    api_key: ""
+    timeout_seconds: 180
+    inline_max_bytes: 4194304
+    stream_max_bytes: 52428800
+
 extract:
   extract_graph:
     description: |

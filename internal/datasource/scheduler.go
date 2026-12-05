@@ -210,7 +210,7 @@ func (s *Scheduler) triggerSync(dataSourceID string, tenantID uint64) {
 		Status:       types.SyncLogStatusRunning,
 		StartedAt:    time.Now().UTC(),
 	}
-	if err := s.syncLogRepo.Create(ctx, syncLog); err != nil {
+	if err := CreateSyncLogIfIdle(ctx, s.syncLogRepo, syncLog); err != nil {
 		logger.Errorf(ctx, "[Scheduler] failed to create sync log for ds=%s: %v", dataSourceID, err)
 		return
 	}
@@ -262,4 +262,14 @@ func (s *Scheduler) EntryCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.entries)
+}
+
+// CreateSyncLogIfIdle uses atomic admission when the storage backend supports it.
+func CreateSyncLogIfIdle(ctx context.Context, repo interfaces.SyncLogRepository, entry *types.SyncLog) error {
+	if admission, ok := repo.(interface {
+		CreateIfIdle(context.Context, *types.SyncLog) error
+	}); ok {
+		return admission.CreateIfIdle(ctx, entry)
+	}
+	return repo.Create(ctx, entry)
 }
