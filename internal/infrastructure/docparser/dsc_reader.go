@@ -970,7 +970,7 @@ func dscBlockLocator(fileType string, b dscBlock, digest, text string) types.Sou
 		}
 	case "pdf":
 		if b.Page != nil && *b.Page >= 0 && *b.Page < math.MaxInt32 {
-			loc.Type, loc.Page = types.SourceLocatorPDF, *b.Page+1
+			loc.Type, loc.Page, loc.Mapping = types.SourceLocatorPDF, *b.Page+1, "exact"
 		}
 	case "pptx":
 		if slide, ok := dscIndex(b.Metadata, "slide"); ok {

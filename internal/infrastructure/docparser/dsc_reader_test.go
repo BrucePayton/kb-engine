@@ -399,13 +399,20 @@ func TestDSCPageSlideAndTextLocators(t *testing.T) {
 	loc := pdf.SourceBlocks[0].Locator
 	assert.Equal(t, 1, loc.Page)
 	assert.Empty(t, loc.BBox)
-	assert.Empty(t, loc.Mapping) // the page alone cannot highlight a region
+	assert.Equal(t, "exact", loc.Mapping) // verified page, without invented geometry
 	assert.Equal(t, types.SourceLocators{loc}, pdf.ImageRefs[0].SourceLocators)
 	out.Blocks[0].Metadata = map[string]any{"docx_body_block": 4.0}
 	wordImage := buildDSCReadResult(&out, nil, "docx")
 	require.Empty(t, wordImage.SourceBlocks)
 	require.Len(t, wordImage.ImageRefs[0].SourceLocators, 1)
 	assert.Equal(t, 4, wordImage.ImageRefs[0].SourceLocators[0].Block)
+	second := 1
+	out.Blocks = append(out.Blocks, dscBlock{BlockID: "second", Kind: "paragraph", Text: block.Text, Page: &second})
+	pages := buildDSCReadResult(&out, nil, "pdf").SourceBlocks
+	require.Len(t, pages, 2)
+	assert.Equal(t, 2, pages[1].Locator.Page)
+	assert.Empty(t, pages[1].Locator.BBox)
+	out.Blocks = out.Blocks[:1]
 	out.Blocks[0].Page = &negative
 	assert.Empty(t, buildDSCReadResult(&out, nil, "pdf").SourceBlocks)
 	assert.Empty(t, buildDSCReadResult(&out, nil, "png").ImageRefs[0].SourceLocators)
