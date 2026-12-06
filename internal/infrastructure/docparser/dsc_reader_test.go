@@ -354,3 +354,91 @@ func TestDSCLiveTextTransports(t *testing.T) {
 		require.NotEmpty(t, out.Metadata["extraction_id"])
 	}
 }
+
+func TestDSCReadResultUsesOriginalCoordinates(t *testing.T) {
+	out := dscExtractionResponse{
+		ContentSHA256: strings.Repeat("a", 64),
+		Blocks: []dscBlock{
+			{BlockID: "heading", Kind: "heading", Text: " 报告📋 ", StructurePath: []string{"报告📋"},
+				Metadata: map[string]any{"heading_level": 2.0, "docx_body_block": 1.0}},
+			{BlockID: "empty", Kind: "paragraph", Text: " "},
+			{BlockID: "legacy", Kind: "paragraph", Text: "相同", Metadata: map[string]any{"paragraph_index": 1.0}},
+			{BlockID: "body", Kind: "paragraph", Text: "相同", Metadata: map[string]any{"docx_body_block": 5.0}},
+			{BlockID: "table", Kind: "table", Text: "|甲|42|", Metadata: map[string]any{"docx_body_block": 6.0}},
+		},
+	}
+	got := buildDSCReadResult(&out, nil, "docx")
+	assert.Equal(t, "## 报告📋\n\n相同\n\n相同\n\n|甲|42|", got.MarkdownContent)
+	require.Len(t, got.SourceBlocks, 3)
+	chars := []rune(got.MarkdownContent)
+	for i, want := range []struct {
+		start, block int
+		id, text     string
+	}{
+		{3, 1, "heading", "报告📋"}, {12, 5, "body", "相同"}, {16, 6, "table", "|甲|42|"},
+	} {
+		b := got.SourceBlocks[i]
+		assert.Equal(t, want.start, b.Start)
+		assert.Equal(t, want.text, string(chars[b.Start:b.End]))
+		assert.Equal(t, want.id, b.Locator.SourceID)
+		assert.Equal(t, want.block, b.Locator.Block)
+		assert.Equal(t, "exact", b.Locator.Mapping)
+	}
+	assert.Equal(t, "报告📋", got.SourceBlocks[0].Locator.Title)
+	out.ContentSHA256 = ""
+	assert.Empty(t, buildDSCReadResult(&out, nil, "docx").SourceBlocks)
+}
+
+func TestDSCPageSlideAndTextLocators(t *testing.T) {
+	first := 0
+	negative := -1
+	block := dscBlock{BlockID: "source", Kind: "image", Text: "文字", Page: &first}
+	out := dscExtractionResponse{ContentSHA256: strings.Repeat("a", 64), Blocks: []dscBlock{block}}
+	pdf := buildDSCReadResult(&out, nil, "pdf")
+	require.Len(t, pdf.SourceBlocks, 1)
+	loc := pdf.SourceBlocks[0].Locator
+	assert.Equal(t, 1, loc.Page)
+	assert.Empty(t, loc.BBox)
+	assert.Empty(t, loc.Mapping) // the page alone cannot highlight a region
+	assert.Equal(t, types.SourceLocators{loc}, pdf.ImageRefs[0].SourceLocators)
+	out.Blocks[0].Metadata = map[string]any{"docx_body_block": 4.0}
+	wordImage := buildDSCReadResult(&out, nil, "docx")
+	require.Empty(t, wordImage.SourceBlocks)
+	require.Len(t, wordImage.ImageRefs[0].SourceLocators, 1)
+	assert.Equal(t, 4, wordImage.ImageRefs[0].SourceLocators[0].Block)
+	out.Blocks[0].Page = &negative
+	assert.Empty(t, buildDSCReadResult(&out, nil, "pdf").SourceBlocks)
+	assert.Empty(t, buildDSCReadResult(&out, nil, "png").ImageRefs[0].SourceLocators)
+
+	out.Blocks[0] = dscBlock{BlockID: "slide", Kind: "paragraph", Text: "一", Metadata: map[string]any{"slide": 0.0}}
+	pptx := buildDSCReadResult(&out, nil, "pptx")
+	require.Len(t, pptx.SourceBlocks, 1)
+	assert.Equal(t, 1, pptx.SourceBlocks[0].Locator.Slide)
+	out.Blocks[0].Metadata["slide"] = 1.5
+	assert.Empty(t, buildDSCReadResult(&out, nil, "pptx").SourceBlocks)
+
+	out.Blocks[0] = dscBlock{BlockID: "title", Kind: "heading", Text: "猫📋", Metadata: map[string]any{"heading_level": 1.0, "source_start": 5.0, "source_end": 7.0}}
+	md := buildDSCReadResult(&out, nil, "md")
+	require.Len(t, md.SourceBlocks, 1)
+	assert.Equal(t, 2, md.SourceBlocks[0].Start)
+	assert.Equal(t, 4, md.SourceBlocks[0].End)
+	assert.Equal(t, 5, md.SourceBlocks[0].Locator.Start)
+	assert.Equal(t, 7, md.SourceBlocks[0].Locator.End)
+	out.Blocks[0].Metadata["source_end"] = 11.0
+	assert.Empty(t, buildDSCReadResult(&out, nil, "md").SourceBlocks)
+}
+
+func TestDSCReaderRejectsChangedRevision(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.Copy(io.Discard, r.Body)
+		require.NoError(t, err)
+		_ = json.NewEncoder(w).Encode(dscExtractionResponse{ContentSHA256: strings.Repeat("a", 64)})
+	}))
+	defer srv.Close()
+	reader, err := NewDSCReader(DSCConfig{Enabled: true, URL: srv.URL, InlineMaxBytes: 4, StreamMaxBytes: 32})
+	require.NoError(t, err)
+	for _, data := range []string{"内", "streamed data"} {
+		_, err := reader.Read(context.Background(), &types.ReadRequest{FileName: "small.docx", FileContent: []byte(data)})
+		require.ErrorContains(t, err, "different source revision")
+	}
+}

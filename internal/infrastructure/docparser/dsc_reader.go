@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"mime"
 	"mime/multipart"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -323,11 +325,16 @@ func dscSourceURI(req *types.ReadRequest) string {
 	return "kbengine://document/" + req.KnowledgeID
 }
 
-func dscMediaType(fileName, fileType string) string {
+func dscFileType(fileName, fileType string) string {
 	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(fileType), "."))
 	if ext == "" && fileName != "" {
 		ext = strings.ToLower(strings.TrimPrefix(filepath.Ext(fileName), "."))
 	}
+	return ext
+}
+
+func dscMediaType(fileName, fileType string) string {
+	ext := dscFileType(fileName, fileType)
 	switch ext {
 	case "md", "markdown":
 		return "text/markdown"
@@ -576,7 +583,7 @@ func (c *DSCReader) doInlineExtraction(ctx context.Context, req *types.ReadReque
 	httpReq.ContentLength = int64(len(bodyBytes))
 	c.applyCommonHeaders(httpReq.Header, req, reqID, tenantUUID, itemUUID, shaHex)
 
-	return c.executeDSCRequest(httpReq)
+	return c.executeDSCRequest(httpReq, req, shaHex)
 }
 
 func (c *DSCReader) doSourceRefExtraction(ctx context.Context, req *types.ReadRequest) (*types.ReadResult, error) {
@@ -620,7 +627,7 @@ func (c *DSCReader) doSourceRefExtraction(ctx context.Context, req *types.ReadRe
 	httpReq.ContentLength = int64(len(bodyBytes))
 	c.applyCommonHeaders(httpReq.Header, req, reqID, tenantUUID, itemUUID, "")
 
-	return c.executeDSCRequest(httpReq)
+	return c.executeDSCRequest(httpReq, req, req.ContentSHA256)
 }
 
 func (c *DSCReader) doStreamExtraction(ctx context.Context, req *types.ReadRequest, streamMax int64) (*types.ReadResult, error) {
@@ -660,6 +667,8 @@ func (c *DSCReader) doStreamExtraction(ctx context.Context, req *types.ReadReque
 	}
 
 	pr, pw := io.Pipe()
+	defer pr.Close()
+	digestReady := make(chan string, 1)
 	mw := multipart.NewWriter(pw)
 	contentType := mw.FormDataContentType()
 
@@ -716,6 +725,7 @@ func (c *DSCReader) doStreamExtraction(ctx context.Context, req *types.ReadReque
 				return
 			}
 		}
+		digestReady <- hex.EncodeToString(hasher.Sum(nil))
 		if closeErr := mw.Close(); closeErr != nil {
 			_ = pw.CloseWithError(closeErr)
 			return
@@ -731,10 +741,19 @@ func (c *DSCReader) doStreamExtraction(ctx context.Context, req *types.ReadReque
 	httpReq.Header.Set("Content-Type", contentType)
 	c.applyCommonHeaders(httpReq.Header, req, reqID, tenantUUID, itemUUID, "")
 
-	return c.executeDSCRequest(httpReq)
+	result, err := c.executeDSCRequest(httpReq, req, "")
+	if err != nil || result.Error != "" {
+		return result, err
+	}
+	select {
+	case digest := <-digestReady:
+		return verifyDSCContent(result, digest)
+	default:
+		return nil, errors.New("DSC returned success before receiving the complete file")
+	}
 }
 
-func (c *DSCReader) executeDSCRequest(httpReq *http.Request) (*types.ReadResult, error) {
+func (c *DSCReader) executeDSCRequest(httpReq *http.Request, req *types.ReadRequest, expectedDigest string) (*types.ReadResult, error) {
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("DSC HTTP request failed: %w", err)
@@ -780,7 +799,15 @@ func (c *DSCReader) executeDSCRequest(httpReq *http.Request) (*types.ReadResult,
 		return nil, fmt.Errorf("decode DSC response: %w", err)
 	}
 
-	return buildDSCReadResult(&out, resp.Header), nil
+	result := buildDSCReadResult(&out, resp.Header, dscFileType(req.FileName, req.FileType))
+	return verifyDSCContent(result, expectedDigest)
+}
+
+func verifyDSCContent(result *types.ReadResult, expectedDigest string) (*types.ReadResult, error) {
+	if received := result.Metadata["content_sha256"]; received != "" && expectedDigest != "" && !strings.EqualFold(received, expectedDigest) {
+		return nil, errors.New("DSC extraction refers to a different source revision")
+	}
+	return result, nil
 }
 
 func parseRetryAfterHeader(raw string) time.Duration {
@@ -836,7 +863,7 @@ func parseDSCErrorBody(r io.Reader) (code, message string) {
 	return "", trimmed
 }
 
-func buildDSCReadResult(out *dscExtractionResponse, headers http.Header) *types.ReadResult {
+func buildDSCReadResult(out *dscExtractionResponse, headers http.Header, fileType string) *types.ReadResult {
 	meta := make(map[string]string)
 	if out.ExtractionID != "" {
 		meta["extraction_id"] = out.ExtractionID
@@ -874,46 +901,97 @@ func buildDSCReadResult(out *dscExtractionResponse, headers http.Header) *types.
 		meta["processor"] = out.Processor
 	}
 
-	var parts []string
+	var markdown strings.Builder
+	var blocks []types.SourceBlock
 	var imageRefs []types.ImageRef
-
+	offset := 0
 	for idx, b := range out.Blocks {
-		kind := strings.ToLower(strings.TrimSpace(b.Kind))
 		text := strings.TrimSpace(b.Text)
-
-		switch kind {
+		loc := dscBlockLocator(fileType, b, out.ContentSHA256, text)
+		prefix := ""
+		switch strings.ToLower(strings.TrimSpace(b.Kind)) {
 		case "heading":
-			if text != "" {
-				if !strings.HasPrefix(text, "#") {
-					level := headingLevelFromMeta(b.Metadata)
-					if level >= 1 && level <= 6 {
-						text = strings.Repeat("#", level) + " " + text
-					}
-				}
-				parts = append(parts, text)
+			if level := headingLevelFromMeta(b.Metadata); level >= 1 && level <= 6 && !strings.HasPrefix(text, "#") {
+				prefix = strings.Repeat("#", level) + " "
 			}
 		case "image":
 			ref := imageRefFromDSCBlock(idx, b)
+			if loc.Type != "" {
+				ref.SourceLocators = types.SourceLocators{loc}
+			}
 			if ref.OriginalRef != "" || ref.Filename != "" || len(ref.ImageData) > 0 || ref.StorageKey != "" {
 				imageRefs = append(imageRefs, ref)
 			}
-			if text != "" {
-				parts = append(parts, text)
-			} else if ref.OriginalRef != "" {
-				parts = append(parts, fmt.Sprintf("![%s](%s)", ref.Filename, ref.OriginalRef))
+			if text == "" && ref.OriginalRef != "" {
+				text = fmt.Sprintf("![%s](%s)", ref.Filename, ref.OriginalRef)
 			}
-		default:
-			if text != "" {
-				parts = append(parts, text)
+			// A Word image has a body position, but generated captions and
+			// placeholders are not quotations of its enclosing paragraph.
+			if loc.Type == types.SourceLocatorDocx {
+				loc = types.SourceLocator{}
 			}
+		}
+		if text == "" {
+			continue
+		}
+		if markdown.Len() > 0 {
+			markdown.WriteString("\n\n")
+			offset += 2
+		}
+		markdown.WriteString(prefix)
+		offset += len(prefix) // generated Markdown heading markers are ASCII
+		start := offset
+		markdown.WriteString(text)
+		offset += utf8.RuneCountInString(text)
+		if loc.Type != "" {
+			blocks = append(blocks, types.SourceBlock{Start: start, End: offset, Locator: loc})
 		}
 	}
 
 	return &types.ReadResult{
-		MarkdownContent: strings.Join(parts, "\n\n"),
+		MarkdownContent: markdown.String(),
+		SourceBlocks:    blocks,
 		ImageRefs:       imageRefs,
 		Metadata:        meta,
 	}
+}
+
+// Positions must come from the original file. The ordinal of an extracted
+// block and a paragraph's index within its section are not file coordinates.
+func dscBlockLocator(fileType string, b dscBlock, digest, text string) types.SourceLocator {
+	if b.BlockID == "" || digest == "" {
+		return types.SourceLocator{}
+	}
+	loc := types.SourceLocator{SourceID: b.BlockID, Title: strings.Join(b.StructurePath, " > ")}
+	switch fileType {
+	case "docx":
+		if block, ok := dscIndex(b.Metadata, "docx_body_block"); ok && block > 0 {
+			loc.Type, loc.Block, loc.Mapping = types.SourceLocatorDocx, block, "exact"
+		}
+	case "pdf":
+		if b.Page != nil && *b.Page >= 0 && *b.Page < math.MaxInt32 {
+			loc.Type, loc.Page = types.SourceLocatorPDF, *b.Page+1
+		}
+	case "pptx":
+		if slide, ok := dscIndex(b.Metadata, "slide"); ok {
+			loc.Type, loc.Slide, loc.Mapping = types.SourceLocatorSlide, slide+1, "exact"
+		}
+	case "txt", "md", "markdown":
+		start, hasStart := dscIndex(b.Metadata, "source_start")
+		end, hasEnd := dscIndex(b.Metadata, "source_end")
+		if hasStart && hasEnd && end > start && end-start == utf8.RuneCountInString(text) {
+			loc.Type, loc.Start, loc.End, loc.Mapping = types.SourceLocatorText, start, end, "exact"
+		}
+	}
+	return loc
+}
+
+func dscIndex(meta map[string]any, key string) (int, bool) {
+	n, ok := meta[key].(float64) // JSON numeric scalar, as decoded by encoding/json
+	if !ok || n < 0 || n >= math.MaxInt32 || math.Trunc(n) != n {
+		return 0, false
+	}
+	return int(n), true
 }
 
 func headingLevelFromMeta(meta map[string]any) int {
@@ -975,14 +1053,6 @@ func imageRefFromDSCBlock(idx int, b dscBlock) types.ImageRef {
 			ref.Filename = path.Base(ref.OriginalRef)
 		} else {
 			ref.Filename = fmt.Sprintf("image_%d.png", idx)
-		}
-	}
-	if b.Page != nil && *b.Page > 0 {
-		ref.SourceLocators = types.SourceLocators{
-			{
-				Type: types.SourceLocatorPDF,
-				Page: *b.Page,
-			},
 		}
 	}
 	return ref
