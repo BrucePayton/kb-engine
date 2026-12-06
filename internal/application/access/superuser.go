@@ -7,11 +7,13 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// IsCrossTenantSuperuser reports whether the caller's user attribute and the
-// cluster-wide flag both allow bypassing workspace role gates. API-key and
-// resource-scope authorization remain separate checks.
+// IsCrossTenantSuperuser reports whether a human caller may bypass workspace
+// role gates through the user attribute and the cluster-wide flag.
 func IsCrossTenantSuperuser(ctx context.Context, cfg *config.Config) bool {
 	if cfg == nil || cfg.Tenant == nil || !cfg.Tenant.EnableCrossTenantAccess {
+		return false
+	}
+	if _, hasAPIKeyScope := types.TenantAPIKeyScopeFromContext(ctx); hasAPIKeyScope {
 		return false
 	}
 	u, ok := ctx.Value(types.UserContextKey).(*types.User)

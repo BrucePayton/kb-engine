@@ -121,8 +121,7 @@ func RequireCrossTenantAccess(cfg *config.Config) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		u, ok := ctx.Value(types.UserContextKey).(*types.User)
-		if !ok || u == nil || !u.CanAccessAllTenants {
+		if !IsCrossTenantSuperuser(ctx, cfg) {
 			uid, _ := types.UserIDFromContext(ctx)
 			logger.Warnf(ctx,
 				"[rbac] cross-tenant route blocked (not a superuser): user=%s path=%s",

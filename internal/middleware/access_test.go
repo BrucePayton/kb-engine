@@ -65,6 +65,21 @@ func TestIsCrossTenantSuperuser_BothAllow(t *testing.T) {
 	}
 }
 
+func TestIsCrossTenantSuperuser_APIKeysUseTheirOwnAuthority(t *testing.T) {
+	ctx := context.WithValue(context.Background(), types.UserContextKey,
+		&types.User{ID: "u1", CanAccessAllTenants: true})
+	for _, scopeType := range []types.APIKeyScopeType{types.APIKeyScopeTenant, types.APIKeyScopePlatform} {
+		t.Run(string(scopeType), func(t *testing.T) {
+			credentialContext := types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{
+				ScopeType: scopeType,
+			})
+			if IsCrossTenantSuperuser(credentialContext, cfgCrossTenant(true)) {
+				t.Fatal("an API key must not inherit the human cross-workspace grant")
+			}
+		})
+	}
+}
+
 func TestIsCrossTenantSuperuser_NoUserInCtxRejects(t *testing.T) {
 	// Defensive: a context lacking UserContextKey should never be
 	// promoted. Returning false rather than panicking keeps the caller
