@@ -10,6 +10,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -173,6 +174,13 @@ func TestGetTenantKVViewerAllowedForNonSecretKey(t *testing.T) {
 }
 
 func TestPutTenantParserConfigAdminPreservesRedactedSecrets(t *testing.T) {
+	// updateTenantParserEngineConfigInternal runs secutils.ValidateURLForSSRF,
+	// which performs live DNS resolution unless the host is whitelisted.
+	// Whitelist only the test fixture host for this test so offline runs stay
+	// deterministic without weakening production SSRF enforcement.
+	secutils.SetSSRFWhitelistFromRaw("example.com")
+	t.Cleanup(secutils.ResetSSRFWhitelistForTest)
+
 	tenant := secretTenantFixture()
 	engine := newTenantHandlerTestEngine(t, types.TenantRoleAdmin, tenant)
 
