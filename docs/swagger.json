@@ -4960,7 +4960,19 @@
                     "200": {
                         "description": "更新后的渠道",
                         "schema": {
-                            "$ref": "#/definitions/internal_handler.UpdateIMChannelResponse"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.UpdateIMChannelResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_im.IMChannelSummary"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "400": {
@@ -5060,7 +5072,19 @@
                     "200": {
                         "description": "更新后的渠道",
                         "schema": {
-                            "$ref": "#/definitions/internal_handler.UpdateIMChannelResponse"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.UpdateIMChannelResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_im.IMChannelSummary"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "400": {
@@ -28014,6 +28038,56 @@
                 },
                 "deleted_at": {
                     "$ref": "#/definitions/gorm.DeletedAt"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "knowledge_base_id": {
+                    "type": "string"
+                },
+                "locale": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "output_mode": {
+                    "type": "string"
+                },
+                "platform": {
+                    "type": "string"
+                },
+                "session_mode": {
+                    "type": "string"
+                },
+                "tenant_id": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_im.IMChannelSummary": {
+            "type": "object",
+            "properties": {
+                "agent_id": {
+                    "type": "string"
+                },
+                "bot_identity": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "credentials_configured": {
+                    "type": "boolean"
                 },
                 "enabled": {
                     "type": "boolean"
