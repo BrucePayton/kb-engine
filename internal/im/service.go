@@ -3198,20 +3198,27 @@ func (s *Service) ListChannelsByAgent(agentID string, tenantID uint64) ([]IMChan
 // tenant-scoped list endpoint; callers that need credentials must use the
 // per-agent endpoint which enforces the same tenant scope anyway.
 type ChannelWithAgent struct {
-	ID          string    `json:"id"`
-	TenantID    uint64    `json:"tenant_id"`
-	AgentID     string    `json:"agent_id"`
-	AgentName   string    `json:"agent_name"`
-	Platform    string    `json:"platform"`
-	Name        string    `json:"name"`
-	Enabled     bool      `json:"enabled"`
-	Mode        string    `json:"mode"`
-	OutputMode  string    `json:"output_mode"`
-	Locale      string    `json:"locale"`
-	SessionMode string    `json:"session_mode"`
-	BotIdentity string    `json:"bot_identity"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID                    string    `json:"id"`
+	TenantID              uint64    `json:"tenant_id"`
+	AgentID               string    `json:"agent_id"`
+	AgentName             string    `json:"agent_name"`
+	Platform              string    `json:"platform"`
+	Name                  string    `json:"name"`
+	Enabled               bool      `json:"enabled"`
+	Mode                  string    `json:"mode"`
+	OutputMode            string    `json:"output_mode"`
+	Locale                string    `json:"locale"`
+	KnowledgeBaseID       string    `json:"knowledge_base_id"`
+	SessionMode           string    `json:"session_mode"`
+	BotIdentity           string    `json:"bot_identity"`
+	CredentialsConfigured bool      `json:"credentials_configured"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
+}
+
+type channelWithAgentScanRow struct {
+	ChannelWithAgent
+	RawCredentials types.JSON `gorm:"column:raw_credentials"`
 }
 
 // ListChannelsByTenant returns all non-deleted IM channels in the given tenant,
@@ -3221,12 +3228,14 @@ type ChannelWithAgent struct {
 // overview lists stay consistent after agent removal.
 func (s *Service) ListChannelsByTenant(ctx context.Context, tenantID uint64) ([]ChannelWithAgent, error) {
 	builtinIDs := types.GetBuiltinAgentIDs()
-	var rows []ChannelWithAgent
+	var scanned []channelWithAgentScanRow
 	q := s.db.Table("im_channels AS c").
 		Select(`c.id, c.tenant_id, c.agent_id,
                 COALESCE(a.name, '') AS agent_name,
                 c.platform, c.name, c.enabled, c.mode, c.output_mode, c.locale,
-                c.session_mode, c.bot_identity, c.created_at, c.updated_at`).
+                COALESCE(c.knowledge_base_id, '') AS knowledge_base_id,
+                c.session_mode, c.bot_identity, c.credentials AS raw_credentials,
+                c.created_at, c.updated_at`).
 		Joins(`LEFT JOIN custom_agents AS a
                ON a.id = c.agent_id AND a.tenant_id = c.tenant_id AND a.deleted_at IS NULL`).
 		Where("c.tenant_id = ? AND c.deleted_at IS NULL", tenantID)
@@ -3235,9 +3244,15 @@ func (s *Service) ListChannelsByTenant(ctx context.Context, tenantID uint64) ([]
 	} else {
 		q = q.Where("a.id IS NOT NULL")
 	}
-	err := q.Order("c.created_at DESC").Scan(&rows).Error
+	err := q.Order("c.created_at DESC").Scan(&scanned).Error
 	if err != nil {
 		return nil, err
+	}
+	rows := make([]ChannelWithAgent, len(scanned))
+	for i, item := range scanned {
+		row := item.ChannelWithAgent
+		row.CredentialsConfigured = imCredentialsConfigured(item.RawCredentials)
+		rows[i] = row
 	}
 	relocalizeBuiltinChannelAgentNames(ctx, rows)
 	return rows, nil

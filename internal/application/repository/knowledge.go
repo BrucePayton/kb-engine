@@ -175,6 +175,18 @@ func applyKnowledgeListFilter(query *gorm.DB, filter types.KnowledgeListFilter) 
 		// dead-letter callback and stays visible so the failure remains actionable.
 		query = query.Where("parse_status <> ?", types.ParseStatusDeleting)
 	}
+	switch filter.DisplayStatus {
+	case types.KnowledgeListDisplayReady:
+		query = query.Where("(parse_status = ? OR (parse_status = ? AND enable_status = ?))",
+			types.ParseStatusCompleted, types.ParseStatusFinalizing, "enabled")
+	case types.KnowledgeListDisplayPending:
+		query = query.Where("parse_status = ?", types.ParseStatusPending)
+	case types.KnowledgeListDisplayProcessing:
+		query = query.Where("(parse_status = ? OR (parse_status = ? AND COALESCE(enable_status, '') <> ?))",
+			types.ParseStatusProcessing, types.ParseStatusFinalizing, "enabled")
+	case types.KnowledgeListDisplayError:
+		query = query.Where("parse_status IN ?", []string{types.ParseStatusFailed, types.ParseStatusCancelled})
+	}
 	if !filter.UpdatedFrom.IsZero() {
 		query = query.Where("updated_at >= ?", filter.UpdatedFrom)
 	}
@@ -250,7 +262,59 @@ func (r *knowledgeRepository) ListPagedKnowledgeByKnowledgeBaseID(
 		return nil, 0, err
 	}
 
+	r.populateKnowledgeChunkStats(ctx, tenantID, kbID, knowledges)
+
 	return knowledges, total, nil
+}
+
+type knowledgeChunkStatRow struct {
+	KnowledgeID string `gorm:"column:knowledge_id"`
+	ChunkCount  int64  `gorm:"column:chunk_count"`
+	CharCount   int64  `gorm:"column:char_count"`
+}
+
+func (r *knowledgeRepository) populateKnowledgeChunkStats(
+	ctx context.Context,
+	tenantID uint64,
+	kbID string,
+	knowledges []*types.Knowledge,
+) {
+	if len(knowledges) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(knowledges))
+	for _, k := range knowledges {
+		if k != nil && k.ID != "" {
+			ids = append(ids, k.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var stats []knowledgeChunkStatRow
+	err := r.db.WithContext(ctx).
+		Table("chunks").
+		Select("knowledge_id, COUNT(*) AS chunk_count, COALESCE(SUM(LENGTH(content)), 0) AS char_count").
+		Where("tenant_id = ? AND knowledge_base_id = ? AND knowledge_id IN ? AND chunk_type = ? AND deleted_at IS NULL",
+			tenantID, kbID, ids, types.ChunkTypeText).
+		Group("knowledge_id").
+		Scan(&stats).Error
+	if err != nil {
+		return
+	}
+	byID := make(map[string]knowledgeChunkStatRow, len(stats))
+	for _, s := range stats {
+		byID[s.KnowledgeID] = s
+	}
+	for _, k := range knowledges {
+		if k == nil {
+			continue
+		}
+		if s, ok := byID[k.ID]; ok {
+			k.ChunkCount = s.ChunkCount
+			k.CharCount = s.CharCount
+		}
+	}
 }
 
 // ListKnowledgeFolderCounts aggregates how many knowledge entries live directly

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 
@@ -87,6 +88,9 @@ func (r *AnydocReader) Read(ctx context.Context, req *types.ReadRequest) (*types
 	}
 	if err != nil && isKingsoftExtension(ft) && shouldFallbackKingsoft(ctx, err) {
 		return r.readKingsoftFallback(ctx, req, ft, err)
+	}
+	if errors.Is(err, anydoc.ErrResourceLimit) && ctx.Err() == nil {
+		return r.readResourceLimitFallback(ctx, req, format, ft, err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("anydoc conversion failed for %q: %w", req.FileName, err)
@@ -266,6 +270,188 @@ func (r *AnydocReader) readKingsoftFallback(
 	}
 	result.Metadata["anydoc_fallback"] = "kingsoft_format"
 	return result, nil
+}
+
+const (
+	maxStrippedOOXMLBytes   = 64 << 20 // 64 MiB uncompressed non-media cap
+	maxStrippedOOXMLEntries = 10000
+)
+
+func isOOXMLFormat(format string) bool {
+	return format == "docx" || format == "pptx" || format == "xlsx"
+}
+
+func resourceLimitFallbackEngine(format, ft string) string {
+	switch {
+	case format == "docx" || format == "pptx" || format == "xlsx" || ft == "dps":
+		return "markitdown"
+	default:
+		return BuiltinEngineName
+	}
+}
+
+func isOOXMLMediaEntry(name string) bool {
+	clean := strings.TrimPrefix(filepath.ToSlash(name), "/")
+	return strings.HasPrefix(clean, "word/media/") ||
+		strings.HasPrefix(clean, "ppt/media/") ||
+		strings.HasPrefix(clean, "xl/media/")
+}
+
+// stripOOXMLMedia builds an in-memory OOXML archive omitting embedded binary
+// media blobs (word/media/*, ppt/media/*, xl/media/*) so large photo-heavy
+// Office documents (>50 MB) can still yield their full Markdown text when
+// asset extraction exceeds anydoc's retained-bytes budget or gRPC message cap.
+func stripOOXMLMedia(data []byte) ([]byte, bool) {
+	if !bytes.HasPrefix(data, zipLocalFileHeader) {
+		return nil, false
+	}
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil || len(archive.File) == 0 || len(archive.File) > maxStrippedOOXMLEntries {
+		return nil, false
+	}
+	var (
+		buf          bytes.Buffer
+		zw           = zip.NewWriter(&buf)
+		strippedAny  bool
+		totalWritten int64
+	)
+	for _, entry := range archive.File {
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		if isOOXMLMediaEntry(entry.Name) {
+			strippedAny = true
+			continue
+		}
+		rc, err := entry.Open()
+		if err != nil {
+			_ = zw.Close()
+			return nil, false
+		}
+		remaining := int64(maxStrippedOOXMLBytes) - totalWritten
+		if remaining <= 0 {
+			_ = rc.Close()
+			_ = zw.Close()
+			return nil, false
+		}
+		header := entry.FileHeader
+		header.Method = zip.Deflate
+		w, err := zw.CreateHeader(&header)
+		if err != nil {
+			_ = rc.Close()
+			_ = zw.Close()
+			return nil, false
+		}
+		n, copyErr := io.Copy(w, io.LimitReader(rc, remaining+1))
+		_ = rc.Close()
+		if copyErr != nil || n > remaining {
+			_ = zw.Close()
+			return nil, false
+		}
+		totalWritten += n
+	}
+	if err := zw.Close(); err != nil || !strippedAny {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
+func (r *AnydocReader) readResourceLimitFallback(
+	ctx context.Context, req *types.ReadRequest, format, ft string, convertErr error,
+) (*types.ReadResult, error) {
+	fallbackEngine := resourceLimitFallbackEngine(format, ft)
+	maxBytes := getMaxFileSize()
+
+	// XML-heavy DOCX exports can also overwhelm the remote parser. Retry the
+	// native converter with redundant inline visual formatting removed while
+	// retaining document structure and images.
+	if format == "docx" && len(req.FileContent) <= maxBytes && strings.Contains(convertErr.Error(), "max_xml_nodes") {
+		if compacted, ok := compactDOCXInlineFormatting(req.FileContent); ok {
+			converted, err := anydoc.Convert(compacted, anydoc.Options{
+				Format:     format,
+				WithAssets: r.extractImages,
+			})
+			if err == nil && converted != nil && strings.TrimSpace(converted.Markdown) != "" {
+				logger.Infof(ctx, "[anydoc] recovered %q after compacting DOCX inline formatting (%d -> %d bytes)",
+					req.FileName, len(req.FileContent), len(compacted))
+				return &types.ReadResult{
+					MarkdownContent: converted.Markdown,
+					ImageRefs:       imageRefsFromAssets(converted.Assets),
+					Metadata: map[string]string{
+						"parser":          AnydocEngineName,
+						"anydoc_version":  anydoc.Version(),
+						"source_format":   format,
+						"anydoc_fallback": "resource_limit_inline_formatting",
+					},
+				}, nil
+			}
+		}
+	}
+
+	// 1. Prefer remote DocReader when connected and payload fits gRPC envelope
+	//    (preserves both text and embedded images for XML-heavy DOCX/XLSX/PPTX
+	//    that hit anydoc's in-process max_xml_nodes cap).
+	if r.canFallback() && len(req.FileContent) > 0 && len(req.FileContent) <= maxBytes {
+		logger.Infof(ctx, "[anydoc] resource limit hit for %q (%v), falling back to %s",
+			req.FileName, convertErr, fallbackEngine)
+		fallbackReq := *req
+		fallbackReq.ParserEngine = fallbackEngine
+		result, fbErr := r.fallback.Read(ctx, &fallbackReq)
+		if fbErr == nil && result != nil && result.Error == "" {
+			if result.Metadata == nil {
+				result.Metadata = map[string]string{}
+			}
+			if result.Metadata["parser"] == "" {
+				result.Metadata["parser"] = fallbackEngine
+			}
+			result.Metadata["anydoc_fallback"] = "resource_limit"
+			return result, nil
+		}
+		if fbErr != nil {
+			logger.Warnf(ctx, "[anydoc] %s fallback failed for %q: %v", fallbackEngine, req.FileName, fbErr)
+		}
+	}
+
+	// 2. For oversized photo-heavy OOXML archives (e.g. >50 MB hitting
+	//    max_asset_total_bytes and/or exceeding gRPC size limits), strip
+	//    embedded media blobs and extract full Markdown text.
+	if isOOXMLFormat(format) {
+		if stripped, ok := stripOOXMLMedia(req.FileContent); ok {
+			logger.Infof(ctx, "[anydoc] retrying %q without embedded media (%d -> %d bytes) after resource limit: %v",
+				req.FileName, len(req.FileContent), len(stripped), convertErr)
+			if converted, stripErr := anydoc.Convert(stripped, anydoc.Options{
+				Format:     format,
+				WithAssets: false,
+			}); stripErr == nil && converted != nil && strings.TrimSpace(converted.Markdown) != "" {
+				return &types.ReadResult{
+					MarkdownContent: converted.Markdown,
+					Metadata: map[string]string{
+						"parser":          AnydocEngineName,
+						"anydoc_version":  anydoc.Version(),
+						"source_format":   format,
+						"anydoc_fallback": "resource_limit_text_only",
+					},
+				}, nil
+			} else if r.canFallback() && len(stripped) <= maxBytes {
+				fallbackReq := *req
+				fallbackReq.FileContent = stripped
+				fallbackReq.FileSize = int64(len(stripped))
+				fallbackReq.ParserEngine = fallbackEngine
+				if result, fbErr := r.fallback.Read(ctx, &fallbackReq); fbErr == nil && result != nil && result.Error == "" {
+					if result.Metadata == nil {
+						result.Metadata = map[string]string{}
+					}
+					if result.Metadata["parser"] == "" {
+						result.Metadata["parser"] = fallbackEngine
+					}
+					result.Metadata["anydoc_fallback"] = "resource_limit_text_only"
+					return result, nil
+				}
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("anydoc conversion failed for %q: %w", req.FileName, convertErr)
 }
 
 func (r *AnydocReader) canFallback() bool {

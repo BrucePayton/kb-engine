@@ -1,8 +1,12 @@
 package docparser
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -272,3 +276,171 @@ func (disconnectedDocReader) Read(context.Context, *types.ReadRequest) (*types.R
 }
 
 func (disconnectedDocReader) IsConnected() bool { return false }
+
+func buildTestOOXMLArchive(t *testing.T, entries map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("create zip entry %q: %v", name, err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatalf("write zip entry %q: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestAnydocReaderResourceLimitFallsBackToMarkItDownForDOCX(t *testing.T) {
+	docxBytes := buildTestOOXMLArchive(t, map[string][]byte{
+		"[Content_Types].xml": []byte(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>`),
+		"word/document.xml":   []byte(`<w:document><w:body><w:p><w:r><w:t>事故分析研判</w:t></w:r></w:p></w:body></w:document>`),
+	})
+	limitErr := fmt.Errorf("%w: resource limit exceeded (max_xml_nodes): part exceeds 2000000 xml nodes", anydoc.ErrResourceLimit)
+	fallback := &stubDocReader{result: &types.ReadResult{
+		MarkdownContent: "# 历史事故分析和未来风险趋势研判报告\n\n正文内容",
+	}}
+	req := &types.ReadRequest{
+		FileName:     "历史事故分析和未来风险趋势研判报告-20250212VV.docx",
+		FileType:     "docx",
+		FileContent:  docxBytes,
+		ParserEngine: AnydocEngineName,
+	}
+	res, err := NewAnydocReader(nil, fallback).readResourceLimitFallback(
+		context.Background(), req, "docx", "docx", limitErr,
+	)
+	if err != nil {
+		t.Fatalf("readResourceLimitFallback failed: %v", err)
+	}
+	if res.Metadata["anydoc_fallback"] != "resource_limit" || res.Metadata["parser"] != "markitdown" {
+		t.Fatalf("unexpected fallback metadata: %#v", res.Metadata)
+	}
+	if fallback.got == nil || fallback.got.ParserEngine != "markitdown" {
+		t.Fatalf("expected markitdown fallback engine, got %#v", fallback.got)
+	}
+}
+
+func TestCompactDOCXInlineFormattingPreservesContentAndOtherParts(t *testing.T) {
+	const (
+		before    = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tr><w:tc><w:p><w:pPr><w:rPr>`
+		cosmetic  = `<w:rFonts w:ascii="Example"/><w:sz w:val="20"/><w:color w:val="333333"/><w:i w:val="0"/><w:iCs w:val="false"/><w:u w:val="none"/>`
+		paragraph = `</w:rPr><w:pPrChange w:id="2"><w:pPr><w:rPr><w:sz w:val="24"/></w:rPr></w:pPr></w:pPrChange></w:pPr><w:r><w:rPr>`
+		preserved = `<w:i/><w:u w:val="single"/><w:vanish/><w:vertAlign w:val="superscript"/><w:rPrChange w:id="1"><w:rPr><w:rFonts w:ascii="Previous"/></w:rPr></w:rPrChange>`
+		after     = `</w:rPr><w:t>Cells &amp; figures</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>`
+	)
+	parts := map[string][]byte{
+		wordDocumentPart:               []byte(before + cosmetic + paragraph + cosmetic + preserved + after),
+		"word/_rels/document.xml.rels": []byte("<Relationships/>"),
+		"word/media/image1.png":        {0, 1, 2, 3},
+	}
+	compacted, ok := compactDOCXInlineFormatting(buildTestOOXMLArchive(t, parts))
+	if !ok {
+		t.Fatal("expected document inline properties to be compacted")
+	}
+	parts[wordDocumentPart] = []byte(before + paragraph + preserved + after)
+	archive, err := zip.NewReader(bytes.NewReader(compacted), int64(len(compacted)))
+	if err != nil || len(archive.File) != len(parts) {
+		t.Fatalf("unexpected compacted ZIP: %v", err)
+	}
+	for _, part := range archive.File {
+		reader, err := part.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(reader)
+		_ = reader.Close()
+		if err != nil || !bytes.Equal(content, parts[part.Name]) {
+			t.Fatalf("part %q differs from expected bytes", part.Name)
+		}
+	}
+}
+
+func TestStripOOXMLMediaDropsEmbeddedMediaAndPreservesXML(t *testing.T) {
+	docxBytes := buildTestOOXMLArchive(t, map[string][]byte{
+		"[Content_Types].xml":   []byte(`<Types/>`),
+		"word/document.xml":     []byte(`<w:document>安全检查指引</w:document>`),
+		"word/media/image1.png": bytes.Repeat([]byte("X"), 64*1024),
+	})
+	stripped, ok := stripOOXMLMedia(docxBytes)
+	if !ok {
+		t.Fatal("expected stripOOXMLMedia to succeed when word/media/* is present")
+	}
+	if len(stripped) >= len(docxBytes) {
+		t.Fatalf("expected stripped archive (%d) to be smaller than original (%d)", len(stripped), len(docxBytes))
+	}
+	zr, err := zip.NewReader(bytes.NewReader(stripped), int64(len(stripped)))
+	if err != nil {
+		t.Fatalf("open stripped zip: %v", err)
+	}
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "word/media/") {
+			t.Fatalf("media entry %q was not stripped", f.Name)
+		}
+	}
+
+	// Oversized request (> MAX_FILE_SIZE_MB) skips primary gRPC call, strips media, and falls back cleanly.
+	t.Setenv("MAX_FILE_SIZE_MB", "1")
+	var storedBuf bytes.Buffer
+	szw := zip.NewWriter(&storedBuf)
+	for _, entry := range []struct {
+		name string
+		body []byte
+	}{
+		{"[Content_Types].xml", []byte(`<Types/>`)},
+		{"word/document.xml", []byte(`<w:document>工业气体安全检查指引</w:document>`)},
+		{"word/media/image1.bmp", bytes.Repeat([]byte{0xAB}, 2*1024*1024)},
+	} {
+		w, err := szw.CreateHeader(&zip.FileHeader{Name: entry.name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(entry.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := szw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bigDocx := storedBuf.Bytes()
+	limitErr := fmt.Errorf("%w: resource limit exceeded (max_asset_total_bytes)", anydoc.ErrResourceLimit)
+	fallback := &stubDocReader{result: &types.ReadResult{MarkdownContent: "工业气体安全检查指引"}}
+	res, err := NewAnydocReader(nil, fallback).readResourceLimitFallback(
+		context.Background(),
+		&types.ReadRequest{
+			FileName:    "工业气体生产经营企业现场安全检查指引.docx",
+			FileType:    "docx",
+			FileContent: bigDocx,
+		},
+		"docx",
+		"docx",
+		limitErr,
+	)
+	if err != nil {
+		t.Fatalf("expected stripped fallback to succeed, got: %v", err)
+	}
+	if res.Metadata["anydoc_fallback"] != "resource_limit_text_only" {
+		t.Fatalf("unexpected fallback metadata: %#v", res.Metadata)
+	}
+	if fallback.got != nil && len(fallback.got.FileContent) >= len(bigDocx) {
+		t.Fatalf("fallback should have received media-stripped archive, got %d bytes", len(fallback.got.FileContent))
+	}
+}
+
+func TestAnydocReaderResourceLimitPreservesErrWithoutFallback(t *testing.T) {
+	limitErr := fmt.Errorf("%w: max_xml_nodes", anydoc.ErrResourceLimit)
+	_, err := NewAnydocReader(nil, nil).readResourceLimitFallback(
+		context.Background(),
+		&types.ReadRequest{FileName: "xlsx50k.xlsx", FileType: "xlsx", FileContent: []byte("not-a-zip")},
+		"xlsx",
+		"xlsx",
+		limitErr,
+	)
+	if !errors.Is(err, anydoc.ErrResourceLimit) {
+		t.Fatalf("expected wrapped ErrResourceLimit, got %v", err)
+	}
+}

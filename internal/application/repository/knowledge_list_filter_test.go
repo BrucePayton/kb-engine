@@ -99,3 +99,95 @@ func TestGetKnowledgeBatch_TracksDeletionUntilSoftDelete(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rows)
 }
+
+func TestListPaged_FiltersDisplayStatusBeforePagination(t *testing.T) {
+	db := setupKnowledgeTestDB(t)
+	repo := NewKnowledgeRepository(db)
+	ctx := context.Background()
+	tenantID := uint64(1)
+	kbID := uuid.New().String()
+
+	completed := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusCompleted)
+	finalizingReady := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusFinalizing)
+	require.NoError(t, db.Exec("UPDATE knowledges SET enable_status = ? WHERE id = ?", "enabled", finalizingReady).Error)
+	finalizingPending := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusFinalizing)
+	require.NoError(t, db.Exec("UPDATE knowledges SET enable_status = ? WHERE id = ?", "disabled", finalizingPending).Error)
+	processing := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusProcessing)
+	pending := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusPending)
+	failed := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusFailed)
+	cancelled := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusCancelled)
+	insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusDeleting)
+	insertKnowledgeInKB(t, db, tenantID+1, kbID, types.ParseStatusCompleted)
+
+	for status, want := range map[types.KnowledgeListDisplayStatus][]string{
+		types.KnowledgeListDisplayReady:      {completed, finalizingReady},
+		types.KnowledgeListDisplayProcessing: {processing, finalizingPending},
+		types.KnowledgeListDisplayPending:    {pending},
+		types.KnowledgeListDisplayError:      {failed, cancelled},
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			var found []string
+			for page := 1; page <= len(want); page++ {
+				rows, total, err := repo.ListPagedKnowledgeByKnowledgeBaseID(
+					ctx, tenantID, kbID, &types.Pagination{Page: page, PageSize: 1},
+					types.KnowledgeListFilter{DisplayStatus: status},
+				)
+				require.NoError(t, err)
+				require.Equal(t, int64(len(want)), total)
+				require.Len(t, rows, 1)
+				found = append(found, rows[0].ID)
+			}
+			assert.ElementsMatch(t, want, found)
+		})
+	}
+
+	rows, total, err := repo.ListPagedKnowledgeByKnowledgeBaseID(
+		ctx, tenantID, kbID, &types.Pagination{Page: 1, PageSize: 10},
+		types.KnowledgeListFilter{
+			DisplayStatus: types.KnowledgeListDisplayReady,
+			ParseStatus:   types.ParseStatusFinalizing,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	assert.Equal(t, []string{finalizingReady}, knowledgeIDs(rows))
+}
+
+func TestListPaged_CountsCurrentTextChunksAndCharacters(t *testing.T) {
+	db := setupKnowledgeTestDB(t)
+	repo := NewKnowledgeRepository(db)
+	tenantID := uint64(1)
+	kbID := uuid.New().String()
+	knowledgeID := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusCompleted)
+
+	require.NoError(t, db.Exec(`
+		CREATE TABLE chunks (
+			knowledge_id TEXT,
+			tenant_id INTEGER,
+			knowledge_base_id TEXT,
+			chunk_type TEXT,
+			content TEXT,
+			deleted_at TIMESTAMP
+		)
+	`).Error)
+	require.NoError(t, db.Exec(`
+		INSERT INTO chunks (knowledge_id, tenant_id, knowledge_base_id, chunk_type, content, deleted_at)
+		VALUES (?, ?, ?, ?, '安全', NULL),
+		       (?, ?, ?, ?, ' check', NULL),
+		       (?, ?, ?, ?, 'ignored', CURRENT_TIMESTAMP),
+		       (?, ?, ?, ?, 'ignored', NULL),
+		       (?, ?, ?, ?, 'ignored', NULL)
+	`, knowledgeID, tenantID, kbID, types.ChunkTypeText,
+		knowledgeID, tenantID, kbID, types.ChunkTypeText,
+		knowledgeID, tenantID, kbID, types.ChunkTypeText,
+		knowledgeID, tenantID, kbID, "question",
+		knowledgeID, tenantID+1, kbID, types.ChunkTypeText).Error)
+
+	rows, total, err := repo.ListPagedKnowledgeByKnowledgeBaseID(context.Background(), tenantID, kbID,
+		&types.Pagination{Page: 1, PageSize: 10}, types.KnowledgeListFilter{})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, rows, 1)
+	assert.Equal(t, int64(2), rows[0].ChunkCount)
+	assert.Equal(t, int64(8), rows[0].CharCount)
+}

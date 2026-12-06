@@ -104,6 +104,8 @@ type KnowledgeListFilter struct {
 	FileType string
 	// ParseStatus filters by parse_status when non-empty (e.g. pending, processing, completed, failed).
 	ParseStatus string
+	// DisplayStatus filters by the UI status derived from parse_status and enable_status.
+	DisplayStatus KnowledgeListDisplayStatus
 	// Source filters by ingestion channel when non-empty (web, api, feishu, notion, wechat, ...).
 	// The special values "manual" and "url" are routed to the `type` column to match
 	// FileType semantics, so callers can filter "manually created" / "URL imported" entries.
@@ -123,6 +125,24 @@ type KnowledgeListFilter struct {
 	SortBy KnowledgeListSortField
 	// SortOrder 指定升序或降序；零值与 desc 等价。
 	SortOrder KnowledgeListSortOrder
+}
+
+type KnowledgeListDisplayStatus string
+
+const (
+	KnowledgeListDisplayReady      KnowledgeListDisplayStatus = "ready"
+	KnowledgeListDisplayPending    KnowledgeListDisplayStatus = "pending"
+	KnowledgeListDisplayProcessing KnowledgeListDisplayStatus = "processing"
+	KnowledgeListDisplayError      KnowledgeListDisplayStatus = "error"
+)
+
+func (status KnowledgeListDisplayStatus) Valid() bool {
+	switch status {
+	case KnowledgeListDisplayReady, KnowledgeListDisplayPending, KnowledgeListDisplayProcessing, KnowledgeListDisplayError:
+		return true
+	default:
+		return false
+	}
 }
 
 // KnowledgeListSortField 是知识文件列表允许使用的排序字段。
@@ -241,6 +261,10 @@ type Knowledge struct {
 	DeletedAt gorm.DeletedAt `json:"deleted_at"         gorm:"index"`
 	// Knowledge base name (not stored in database, populated on query)
 	KnowledgeBaseName string `json:"knowledge_base_name" gorm:"-" extensions:"x-agent"`
+	// Aggregated text chunk count (not stored in database, populated on paged list query)
+	ChunkCount int64 `json:"chunk_count" gorm:"-" extensions:"x-agent"`
+	// Aggregated extracted character count across text chunks (not stored in database, populated on paged list query)
+	CharCount int64 `json:"char_count" gorm:"-" extensions:"x-agent"`
 	// Most recent processing progress (row or span write) for an in-flight
 	// row, so clients can tell a slow stage from a stalled one. Not stored.
 	LastActivityAt *time.Time `json:"last_activity_at,omitempty" gorm:"-" extensions:"x-agent"`

@@ -45,6 +45,8 @@ type Knowledge struct {
 	FileHash         string          `json:"file_hash"`
 	FilePath         string          `json:"file_path"`
 	StorageSize      int64           `json:"storage_size"`
+	ChunkCount       int64           `json:"chunk_count"`
+	CharCount        int64           `json:"char_count"`
 	Metadata         json.RawMessage `json:"metadata"` // Extensible metadata for storing machine information, paths, etc.
 	CustomMetadata   json.RawMessage `json:"custom_metadata"`
 	CreatedAt        time.Time       `json:"created_at"`
@@ -338,12 +340,13 @@ func (c *Client) ListKnowledge(ctx context.Context,
 // listing across every folder.
 type KnowledgeListFilter struct {
 	// TagIDs matches any listed tag. When empty, TagID selects a single tag.
-	TagIDs      []string
-	TagID       string
-	Keyword     string
-	FileType    string
-	ParseStatus string
-	Source      string
+	TagIDs        []string
+	TagID         string
+	Keyword       string
+	FileType      string
+	ParseStatus   string
+	DisplayStatus string
+	Source        string
 	// StartTime / EndTime filter on knowledge updated_at. Zero values are skipped.
 	// They are serialized in RFC3339 format.
 	StartTime       time.Time
@@ -378,6 +381,9 @@ func (c *Client) ListKnowledgeWithFilter(ctx context.Context,
 	}
 	if filter.ParseStatus != "" {
 		queryParams.Add("parse_status", filter.ParseStatus)
+	}
+	if filter.DisplayStatus != "" {
+		queryParams.Add("display_status", filter.DisplayStatus)
 	}
 	if filter.Source != "" {
 		queryParams.Add("source", filter.Source)

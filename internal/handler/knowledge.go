@@ -1108,6 +1108,7 @@ func buildSpanTree(knowledgeID string, attempt int, rows []types.KnowledgeProces
 // @Param        keyword       query     string  false  "关键词搜索"  extensions(x-agent)
 // @Param        file_type     query     string  false  "文件类型筛选"  extensions(x-agent)
 // @Param parse_status query string false "状态" Enums(pending,processing,finalizing,completed,failed,cancelled,deleting)  extensions(x-agent)
+// @Param display_status query string false "展示状态，结合解析状态与启用状态筛选" Enums(ready,pending,processing,error)
 // @Param        source        query     string  false  "来源/渠道筛选 (web/api/feishu/notion/yuque/wechat/...，或 manual/url 按 type 过滤)"
 // @Param        start_time    query     string  false  "更新时间起点，RFC3339 格式"
 // @Param        end_time      query     string  false  "更新时间终点，RFC3339 格式"
@@ -1147,17 +1148,22 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 	}
 
 	filter := types.KnowledgeListFilter{
-		TagIDs:      parseCommaSeparatedTagIDs(c.Query("tag_ids")),
-		Keyword:     c.Query("keyword"),
-		FileType:    c.Query("file_type"),
-		ParseStatus: c.Query("parse_status"),
-		Source:      c.Query("source"),
+		TagIDs:        parseCommaSeparatedTagIDs(c.Query("tag_ids")),
+		Keyword:       c.Query("keyword"),
+		FileType:      c.Query("file_type"),
+		ParseStatus:   c.Query("parse_status"),
+		DisplayStatus: types.KnowledgeListDisplayStatus(c.Query("display_status")),
+		Source:        c.Query("source"),
 		SortBy: types.KnowledgeListSortField(
 			c.DefaultQuery("sort_by", string(types.KnowledgeListSortByCreatedAt)),
 		),
 		SortOrder: types.KnowledgeListSortOrder(
 			c.DefaultQuery("sort_order", string(types.KnowledgeListSortDescending)),
 		),
+	}
+	if filter.DisplayStatus != "" && !filter.DisplayStatus.Valid() {
+		_ = c.Error(errors.NewBadRequestError("invalid display_status: must be ready, pending, processing, or error"))
+		return
 	}
 	if !filter.SortBy.Valid() {
 		_ = c.Error(errors.NewBadRequestError("invalid sort_by: must be updated_at, created_at, or file_name"))
@@ -1197,13 +1203,14 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 	logger.Infof(
 		ctx,
 		"Retrieving knowledge list under knowledge base, kb_id=%s tag_ids=%s keyword=%s file_type=%s "+
-			"parse_status=%s source=%s start_time=%s end_time=%s folder_path=%s folder_scope=%s "+
+			"parse_status=%s display_status=%s source=%s start_time=%s end_time=%s folder_path=%s folder_scope=%s "+
 			"sort_by=%s sort_order=%s page=%d page_size=%d effectiveTenantID=%d",
 		secutils.SanitizeForLog(kbID),
 		secutils.SanitizeForLog(strings.Join(filter.TagIDs, ",")),
 		secutils.SanitizeForLog(filter.Keyword),
 		secutils.SanitizeForLog(filter.FileType),
 		secutils.SanitizeForLog(filter.ParseStatus),
+		string(filter.DisplayStatus),
 		secutils.SanitizeForLog(filter.Source),
 		secutils.SanitizeForLog(c.Query("start_time")),
 		secutils.SanitizeForLog(c.Query("end_time")),
