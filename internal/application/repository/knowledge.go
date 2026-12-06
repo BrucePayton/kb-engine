@@ -262,7 +262,9 @@ func (r *knowledgeRepository) ListPagedKnowledgeByKnowledgeBaseID(
 		return nil, 0, err
 	}
 
-	r.populateKnowledgeChunkStats(ctx, tenantID, kbID, knowledges)
+	if err := r.populateKnowledgeChunkStats(ctx, tenantID, kbID, knowledges); err != nil {
+		return nil, 0, err
+	}
 
 	return knowledges, total, nil
 }
@@ -278,10 +280,7 @@ func (r *knowledgeRepository) populateKnowledgeChunkStats(
 	tenantID uint64,
 	kbID string,
 	knowledges []*types.Knowledge,
-) {
-	if len(knowledges) == 0 {
-		return
-	}
+) error {
 	ids := make([]string, 0, len(knowledges))
 	for _, k := range knowledges {
 		if k != nil && k.ID != "" {
@@ -289,18 +288,26 @@ func (r *knowledgeRepository) populateKnowledgeChunkStats(
 		}
 	}
 	if len(ids) == 0 {
-		return
+		return nil
+	}
+
+	db := r.db.WithContext(ctx)
+	pageChunks := db.Table("chunks").Where("knowledge_id IN ? AND chunk_type = ? AND deleted_at IS NULL",
+		ids, types.ChunkTypeText)
+	if db.Dialector.Name() == "postgres" {
+		// Keep the current page as the starting point for the scan. Otherwise
+		// PostgreSQL can use the knowledge-base index and scan the whole library.
+		pageChunks = db.Table("(? OFFSET 0) AS page_chunks",
+			pageChunks.Select("knowledge_id, tenant_id, knowledge_base_id, content"))
 	}
 	var stats []knowledgeChunkStatRow
-	err := r.db.WithContext(ctx).
-		Table("chunks").
+	err := pageChunks.
 		Select("knowledge_id, COUNT(*) AS chunk_count, COALESCE(SUM(LENGTH(content)), 0) AS char_count").
-		Where("tenant_id = ? AND knowledge_base_id = ? AND knowledge_id IN ? AND chunk_type = ? AND deleted_at IS NULL",
-			tenantID, kbID, ids, types.ChunkTypeText).
+		Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID).
 		Group("knowledge_id").
 		Scan(&stats).Error
 	if err != nil {
-		return
+		return fmt.Errorf("load knowledge chunk statistics: %w", err)
 	}
 	byID := make(map[string]knowledgeChunkStatRow, len(stats))
 	for _, s := range stats {
@@ -315,6 +322,7 @@ func (r *knowledgeRepository) populateKnowledgeChunkStats(
 			k.CharCount = s.CharCount
 		}
 	}
+	return nil
 }
 
 // ListKnowledgeFolderCounts aggregates how many knowledge entries live directly

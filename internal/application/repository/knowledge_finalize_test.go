@@ -53,10 +53,20 @@ CREATE TABLE IF NOT EXISTS knowledges (
     error_message TEXT,
     deleted_at DATETIME
 );
+CREATE TABLE IF NOT EXISTS chunks (
+    id VARCHAR(36) PRIMARY KEY,
+    tenant_id INTEGER NOT NULL,
+    knowledge_base_id VARCHAR(36) NOT NULL,
+    knowledge_id VARCHAR(36) NOT NULL,
+    chunk_type VARCHAR(20) NOT NULL DEFAULT 'text',
+    content TEXT NOT NULL,
+    tag_id VARCHAR(36),
+    deleted_at DATETIME
+);
 `
 
-// setupKnowledgeTestDB returns an in-memory SQLite db with the knowledges
-// table. SQLite has a single-writer constraint, so we cap MaxOpenConns at 1
+// setupKnowledgeTestDB returns an in-memory SQLite db with the knowledges and
+// chunks tables. SQLite has a single-writer constraint, so we cap MaxOpenConns at 1
 // and set a busy timeout: concurrent goroutines line up on the same
 // connection (just like production write workloads serialize at the row
 // level). This is enough to exercise the atomic semantics of the helpers

@@ -39,13 +39,6 @@ CREATE TABLE IF NOT EXISTS knowledge_tag_relations (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (knowledge_id, tag_id)
 );
-CREATE TABLE IF NOT EXISTS chunks (
-    id VARCHAR(36) PRIMARY KEY,
-    tenant_id INTEGER NOT NULL,
-    knowledge_base_id VARCHAR(36) NOT NULL,
-    tag_id VARCHAR(36),
-    deleted_at DATETIME
-);
 `
 
 func setupKnowledgeTagTestDB(t *testing.T) *gorm.DB {

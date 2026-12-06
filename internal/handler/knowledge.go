@@ -1227,7 +1227,7 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 	result, err := h.kgService.ListPagedKnowledgeByKnowledgeBaseID(ctx, kbID, &pagination, filter)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
-		c.Error(errors.NewInternalServerError(err.Error()))
+		c.Error(errors.NewInternalServerError("Failed to retrieve knowledge list"))
 		return
 	}
 

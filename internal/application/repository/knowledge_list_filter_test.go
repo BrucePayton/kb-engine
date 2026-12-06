@@ -3,11 +3,13 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -154,40 +156,101 @@ func TestListPaged_FiltersDisplayStatusBeforePagination(t *testing.T) {
 }
 
 func TestListPaged_CountsCurrentTextChunksAndCharacters(t *testing.T) {
-	db := setupKnowledgeTestDB(t)
+	t.Run("sqlite", func(t *testing.T) {
+		checkPagedTextChunkStats(t, setupKnowledgeTestDB(t))
+	})
+	t.Run("postgres", func(t *testing.T) {
+		dsn := integrationEnv(t, "WEKNORA_REPOSITORY_TEST_POSTGRES_DSN")
+		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+
+		// Keep temporary tables on one connection and roll back all fixture writes.
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { require.NoError(t, tx.Rollback().Error) })
+		require.NoError(t, tx.Exec(`
+			CREATE TEMP TABLE knowledges (
+				id TEXT PRIMARY KEY, tenant_id BIGINT, knowledge_base_id TEXT,
+				type TEXT, title TEXT, source TEXT, parse_status TEXT,
+				created_at TIMESTAMPTZ, deleted_at TIMESTAMPTZ
+			);
+			CREATE TEMP TABLE chunks (
+				knowledge_id TEXT, tenant_id BIGINT, knowledge_base_id TEXT,
+				chunk_type TEXT, content TEXT, deleted_at TIMESTAMPTZ
+			);
+		`).Error)
+		checkPagedTextChunkStats(t, tx)
+	})
+}
+
+func checkPagedTextChunkStats(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	repo := NewKnowledgeRepository(db)
 	tenantID := uint64(1)
 	kbID := uuid.New().String()
 	knowledgeID := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusCompleted)
+	emptyID := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusCompleted)
+	nextPageID := insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusCompleted)
 
-	require.NoError(t, db.Exec(`
-		CREATE TABLE chunks (
-			knowledge_id TEXT,
-			tenant_id INTEGER,
-			knowledge_base_id TEXT,
-			chunk_type TEXT,
-			content TEXT,
-			deleted_at TIMESTAMP
-		)
-	`).Error)
+	for index, id := range []string{knowledgeID, emptyID, nextPageID} {
+		createdAt := time.Date(2026, time.January, 3-index, 0, 0, 0, 0, time.UTC)
+		require.NoError(t, db.Exec("UPDATE knowledges SET created_at = ? WHERE id = ?", createdAt, id).Error)
+	}
 	require.NoError(t, db.Exec(`
 		INSERT INTO chunks (knowledge_id, tenant_id, knowledge_base_id, chunk_type, content, deleted_at)
 		VALUES (?, ?, ?, ?, '安全', NULL),
 		       (?, ?, ?, ?, ' check', NULL),
 		       (?, ?, ?, ?, 'ignored', CURRENT_TIMESTAMP),
 		       (?, ?, ?, ?, 'ignored', NULL),
-		       (?, ?, ?, ?, 'ignored', NULL)
+		       (?, ?, ?, ?, 'ignored', NULL),
+		       (?, ?, ?, ?, 'ignored', NULL),
+		       (?, ?, ?, ?, 'next page', NULL)
 	`, knowledgeID, tenantID, kbID, types.ChunkTypeText,
 		knowledgeID, tenantID, kbID, types.ChunkTypeText,
 		knowledgeID, tenantID, kbID, types.ChunkTypeText,
-		knowledgeID, tenantID, kbID, "question",
-		knowledgeID, tenantID+1, kbID, types.ChunkTypeText).Error)
+		knowledgeID, tenantID, kbID, types.ChunkTypeSummary,
+		knowledgeID, tenantID+1, kbID, types.ChunkTypeText,
+		knowledgeID, tenantID, uuid.NewString(), types.ChunkTypeText,
+		nextPageID, tenantID, kbID, types.ChunkTypeText).Error)
 
 	rows, total, err := repo.ListPagedKnowledgeByKnowledgeBaseID(context.Background(), tenantID, kbID,
-		&types.Pagination{Page: 1, PageSize: 10}, types.KnowledgeListFilter{})
+		&types.Pagination{Page: 1, PageSize: 2}, types.KnowledgeListFilter{})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
-	require.Len(t, rows, 1)
+	require.Equal(t, int64(3), total)
+	require.Equal(t, []string{knowledgeID, emptyID}, knowledgeIDs(rows))
 	assert.Equal(t, int64(2), rows[0].ChunkCount)
 	assert.Equal(t, int64(8), rows[0].CharCount)
+	assert.Zero(t, rows[1].ChunkCount)
+	assert.Zero(t, rows[1].CharCount)
+
+	rows, total, err = repo.ListPagedKnowledgeByKnowledgeBaseID(context.Background(), tenantID, kbID,
+		&types.Pagination{Page: 2, PageSize: 2}, types.KnowledgeListFilter{})
+	require.NoError(t, err)
+	require.Equal(t, int64(3), total)
+	require.Equal(t, []string{nextPageID}, knowledgeIDs(rows))
+	assert.Equal(t, int64(1), rows[0].ChunkCount)
+	assert.Equal(t, int64(9), rows[0].CharCount)
+}
+
+func TestListPaged_ReturnsChunkStatsQueryError(t *testing.T) {
+	db := setupKnowledgeTestDB(t)
+	repo := NewKnowledgeRepository(db)
+	tenantID := uint64(1)
+	kbID := uuid.NewString()
+	insertKnowledgeInKB(t, db, tenantID, kbID, types.ParseStatusCompleted)
+	require.NoError(t, db.Exec("DROP TABLE chunks").Error)
+
+	rows, _, err := repo.ListPagedKnowledgeByKnowledgeBaseID(context.Background(), tenantID, kbID,
+		&types.Pagination{Page: 1, PageSize: 1}, types.KnowledgeListFilter{})
+	require.Error(t, err)
+	assert.Empty(t, rows)
+
+	rows, total, err := repo.ListPagedKnowledgeByKnowledgeBaseID(context.Background(), tenantID, kbID,
+		&types.Pagination{Page: 2, PageSize: 1}, types.KnowledgeListFilter{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	assert.Empty(t, rows)
 }
