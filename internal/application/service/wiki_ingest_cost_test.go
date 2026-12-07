@@ -260,7 +260,7 @@ func TestWikiLongFinalizeKeyPostgresMigration(t *testing.T) {
 	var pending types.TaskPendingOp
 	require.NoError(t, db.Where("task_type=?", wikiTaskType).First(&pending).Error)
 	require.Equal(t, 1, pending.FailCount)
-	sql, err := os.ReadFile("../../../migrations/versioned/000141_task_pending_dedup_text.up.sql")
+	sql, err := os.ReadFile("../../../migrations/versioned/000145_task_pending_dedup_text.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(sql)).Error)
 	pool, e := db.DB()

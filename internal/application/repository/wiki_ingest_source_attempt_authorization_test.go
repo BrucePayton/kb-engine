@@ -53,7 +53,7 @@ func wikiSourceAttemptAuthorizationDB(t *testing.T, dialect string) *gorm.DB {
 	require.NoError(t, db.Exec(ddl).Error)
 	if dialect == "postgres" {
 		fence, readErr := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "versioned",
-			"000140_wiki_source_attempt_fence.up.sql"))
+			"000144_wiki_source_attempt_fence.up.sql"))
 		require.NoError(t, readErr)
 		require.NoError(t, db.Exec(string(fence)).Error)
 	}

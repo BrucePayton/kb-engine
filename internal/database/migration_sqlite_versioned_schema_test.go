@@ -57,7 +57,7 @@ var versionedSQLiteTables = []string{
 // versionedSQLiteColumns maps each existing table to the columns that the
 // versioned migrations add and the SQLite baseline was missing.
 var versionedSQLiteColumns = map[string][]string{
-	// 000054: durable Wiki plans, page receipts and the worker fencing token.
+	// 000057-000058: durable Wiki plans, page receipts, budget counters and the worker fencing token.
 	"wiki_ingest_results": {"checkpoint", "model_calls", "reported_calls", "tokens"},
 	"wiki_ingest_plans":   {"source_attempt", "payload", "lock_waits"},
 	"task_pending_ops":    {"claim_epoch"},
@@ -102,7 +102,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 56
+const expectedSQLiteMigrationVersion = 58
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

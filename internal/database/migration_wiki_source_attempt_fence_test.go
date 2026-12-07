@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	wikiSourceAttemptFenceMigration = "000140_wiki_source_attempt_fence"
+	wikiSourceAttemptFenceMigration = "000144_wiki_source_attempt_fence"
 	wikiSourceAttemptFenceTrigger   = "trg_wiki_source_attempt_fence"
 	wikiSourceAttemptFenceFunction  = "wiki_source_attempt_fence"
 )
