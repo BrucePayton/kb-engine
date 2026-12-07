@@ -95,6 +95,12 @@ var taskTypesForKnowledgeCancel = map[string]struct{}{
 	types.TypeChunkExtract:              {},
 }
 
+var taskTypesForSyncLog = map[string]struct{}{
+	types.TypeDataSourceSync:            {},
+	types.TypeDataSourceDocumentProcess: {},
+	types.TypeDocumentProcess:           {},
+}
+
 // listPageSize caps each Redis LIST call. Asynq pages tasks, so we
 // loop until a short page comes back. 100 matches asynq's default.
 const (
@@ -240,6 +246,42 @@ func (a *asynqTaskInspector) QueuedKnowledgeIDs(_ context.Context) (map[string]s
 		}
 	}
 	return out, nil
+}
+
+// QueuedSyncLogIDs scans every live state (pending/active/scheduled/retry) of
+// every queue once and returns the sync_log_id values referenced by datasource
+// sync and document parse tasks. Archived (dead-lettered) tasks are excluded.
+func (a *asynqTaskInspector) QueuedSyncLogIDs(_ context.Context) (map[string]struct{}, bool, error) {
+	out := make(map[string]struct{})
+	if a == nil || a.inspector == nil {
+		return out, false, nil
+	}
+	for _, queue := range queuesScanned {
+		for _, state := range a.cancellableTaskStates() {
+			for page := 1; ; page++ {
+				tasks, err := state.list(queue, asynq.PageSize(listPageSize), asynq.Page(page))
+				if err != nil {
+					if isAsynqQueueNotFound(err) {
+						break
+					}
+					return nil, true, fmt.Errorf("list %s tasks in queue %s: %w", state.name, queue, err)
+				}
+				for _, task := range tasks {
+					if _, ok := taskTypesForSyncLog[task.Type]; !ok {
+						continue
+					}
+					var probe runtimeTaskPayloadProbe
+					if json.Unmarshal(task.Payload, &probe) == nil && probe.SyncLogID != "" {
+						out[probe.SyncLogID] = struct{}{}
+					}
+				}
+				if len(tasks) < listPageSize {
+					break
+				}
+			}
+		}
+	}
+	return out, true, nil
 }
 
 // HasQueuedDeleteTasksForKnowledge is the delete-task counterpart of
@@ -1166,6 +1208,12 @@ func (noopTaskInspector) HasQueuedTasksForKnowledge(
 // QueuedKnowledgeIDs is empty in Lite mode: inline executors never queue.
 func (noopTaskInspector) QueuedKnowledgeIDs(context.Context) (map[string]struct{}, error) {
 	return map[string]struct{}{}, nil
+}
+
+// QueuedSyncLogIDs reports unsupported in Lite mode because sync and parse
+// tasks execute inline without a Redis queue.
+func (noopTaskInspector) QueuedSyncLogIDs(context.Context) (map[string]struct{}, bool, error) {
+	return map[string]struct{}{}, false, nil
 }
 
 // HasQueuedDeleteTasksForKnowledge always reports false in Lite mode:

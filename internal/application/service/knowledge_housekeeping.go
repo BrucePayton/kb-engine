@@ -20,6 +20,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -353,6 +354,8 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 	}
 	// Sweep D: terminal rows still carrying open spans.
 	h.reapTerminalSpans(ctx)
+	// Sweep E: running datasource SyncLogs orphaned by dead-letters or lost callbacks.
+	h.reconcileRunningSyncLogs(ctx, threshold)
 }
 
 // wikiHoldLimit bounds how long a durable Wiki ingest op keeps its row out of
@@ -980,6 +983,194 @@ func (h *HousekeepingService) reapTerminalSpans(ctx context.Context) {
 	}
 	if closed > 0 {
 		logger.Infof(ctx, "[Housekeeping] closed %d orphaned span(s) on terminal row(s)", closed)
+	}
+}
+
+// syncLogReconcileGrace prevents Sweep E from racing an in-flight DB commit
+// immediately after a worker removes its task from Redis.
+const syncLogReconcileGrace = 2 * time.Minute
+
+// reconcileRunningSyncLogs is Sweep E: it reconciles datasource SyncLogs stuck
+// in "running" after async parse tasks dead-lettered or dropped out of Redis
+// without recording an outcome (for example, during a transient database
+// recovery window where dead-letter callbacks failed).
+func (h *HousekeepingService) reconcileRunningSyncLogs(ctx context.Context, threshold time.Duration) {
+	if h.db == nil || !h.db.Migrator().HasTable(&types.SyncLog{}) {
+		return
+	}
+
+	var runningLogs []types.SyncLog
+	if err := h.db.WithContext(ctx).
+		Where("status = ?", types.SyncLogStatusRunning).
+		Find(&runningLogs).Error; err != nil {
+		logger.Warnf(ctx, "[Housekeeping] running sync_log query failed: %v", err)
+		return
+	}
+	if len(runningLogs) == 0 {
+		return
+	}
+
+	syncLogRepo, ok := apprepo.NewSyncLogRepository(h.db).(interfaces.AsyncParseSyncLogRepository)
+	if !ok {
+		return
+	}
+
+	// Stage 1: Harvest any durable task_dead_letters for running SyncLogs whose
+	// dead-letter callback failed or missed its RecordAsyncParseOutcome write.
+	h.harvestDeadLetterSyncOutcomes(ctx, runningLogs, syncLogRepo)
+
+	// Re-query remaining running SyncLogs after dead-letter harvest (some may
+	// have already converged cleanly during Stage 1).
+	runningLogs = runningLogs[:0]
+	if err := h.db.WithContext(ctx).
+		Where("status = ?", types.SyncLogStatusRunning).
+		Find(&runningLogs).Error; err != nil {
+		logger.Warnf(ctx, "[Housekeeping] post-harvest running sync_log query failed: %v", err)
+		return
+	}
+	if len(runningLogs) == 0 {
+		return
+	}
+
+	// Stage 2: Check live queue liveness for remaining running SyncLogs.
+	now := time.Now().UTC()
+	graceCutoff := now.Add(-syncLogReconcileGrace)
+	staleCutoff := now.Add(-threshold)
+	var queuedSyncLogIDs map[string]struct{}
+	var queueSupported bool
+	if syncInspector, ok := h.inspector.(interfaces.SyncLogTaskInspector); ok && syncInspector != nil {
+		ids, supported, err := syncInspector.QueuedSyncLogIDs(ctx)
+		if err != nil {
+			logger.Warnf(ctx, "[Housekeeping] sync_log queue probe failed: %v (deferring %d running sync log(s))",
+				err, len(runningLogs))
+			return
+		}
+		queuedSyncLogIDs = ids
+		queueSupported = supported
+	}
+
+	reconciled := 0
+
+	for _, logRow := range runningLogs {
+		lastTouch := logRow.UpdatedAt
+		if lastTouch.IsZero() {
+			lastTouch = logRow.StartedAt
+		}
+		cutoff := graceCutoff
+		reason := "no live sync or async parse tasks remain in queue (reconciled by housekeeping)"
+		if queueSupported {
+			if _, alive := queuedSyncLogIDs[logRow.ID]; alive {
+				continue
+			}
+		} else {
+			// Lite mode or nil inspector: no queue exists, so rely on the
+			// conservative stale threshold to avoid racing inline syncs.
+			cutoff = staleCutoff
+			reason = fmt.Sprintf("sync log remained running with no progress for > %s (reconciled by housekeeping)", threshold)
+		}
+		if lastTouch.After(cutoff) {
+			continue
+		}
+		changed, err := syncLogRepo.ReconcileOrphanedRunningSyncLog(ctx, logRow.ID, cutoff, reason)
+		if err != nil {
+			logger.Warnf(ctx, "[Housekeeping] reconcile sync_log %s failed: %v", logRow.ID, err)
+			continue
+		}
+		if changed {
+			reconciled++
+		}
+	}
+	if reconciled > 0 {
+		logger.Infof(ctx, "[Housekeeping] reconciled %d orphaned running datasource sync log(s)", reconciled)
+	}
+}
+
+func (h *HousekeepingService) harvestDeadLetterSyncOutcomes(
+	ctx context.Context,
+	runningLogs []types.SyncLog,
+	syncLogRepo interfaces.AsyncParseSyncLogRepository,
+) {
+	if !h.db.Migrator().HasTable(&types.TaskDeadLetter{}) {
+		return
+	}
+	runningByID := make(map[string]types.SyncLog, len(runningLogs))
+	var earliest time.Time
+	for _, sl := range runningLogs {
+		runningByID[sl.ID] = sl
+		if earliest.IsZero() || sl.StartedAt.Before(earliest) {
+			earliest = sl.StartedAt
+		}
+	}
+
+	var deadLetters []types.TaskDeadLetter
+	q := h.db.WithContext(ctx).Where("task_type = ?", types.TypeDataSourceDocumentProcess)
+	if !earliest.IsZero() {
+		q = q.Where("failed_at >= ?", earliest.Add(-1*time.Minute))
+	}
+	if err := q.Order("id ASC").Limit(2000).Find(&deadLetters).Error; err != nil {
+		logger.Warnf(ctx, "[Housekeeping] dead-letter sync outcome scan failed: %v", err)
+		return
+	}
+	hasKnowledgeTable := h.db.Migrator().HasTable(&types.Knowledge{})
+	hasAttemptTable := hasKnowledgeTable && h.db.Migrator().HasTable(&types.KnowledgeProcessingSpan{})
+	for _, dl := range deadLetters {
+		if len(dl.Payload) == 0 {
+			continue
+		}
+		var payload types.DocumentProcessPayload
+		if err := json.Unmarshal(dl.Payload, &payload); err != nil || payload.KnowledgeID == "" {
+			continue
+		}
+		syncLog, active := runningByID[payload.SyncLogID]
+		if !active || syncLog.TenantID != payload.TenantID ||
+			(payload.DataSourceID != "" && syncLog.DataSourceID != payload.DataSourceID) {
+			continue
+		}
+		errMsg := strings.TrimSpace(dl.LastError)
+		if errMsg == "" {
+			errMsg = "Document task exhausted retries"
+		}
+		if len(errMsg) > 512 {
+			errMsg = common.TruncateUTF8Bytes(errMsg, 512)
+		}
+		taskKey := fmt.Sprintf("%s:%d", payload.KnowledgeID, payload.Attempt)
+		if err := syncLogRepo.RecordAsyncParseOutcome(
+			ctx,
+			payload.SyncLogID,
+			false,
+			&types.SyncItemError{
+				Title:   payload.FileName,
+				Code:    "parse_failed",
+				Message: errMsg,
+			},
+			taskKey,
+		); err != nil {
+			logger.Warnf(ctx, "[Housekeeping] harvest dead-letter outcome sync_log=%s knowledge=%s failed: %v",
+				payload.SyncLogID, payload.KnowledgeID, err)
+		}
+		if !hasKnowledgeTable {
+			continue
+		}
+		// The failed task may belong to a superseded attempt. Match its
+		// original row scope and leave any subsequent row progress intact.
+		row := h.db.WithContext(ctx).Model(&types.Knowledge{}).
+			Where("id = ? AND tenant_id = ? AND parse_status IN ?", payload.KnowledgeID, payload.TenantID,
+				[]string{types.ParseStatusPending, types.ParseStatusProcessing}).
+			Where("updated_at <= ?", dl.FailedAt)
+		if payload.KnowledgeBaseID != "" {
+			row = row.Where("knowledge_base_id = ?", payload.KnowledgeBaseID)
+		}
+		if hasAttemptTable && payload.Attempt > 0 {
+			newerAttempts := h.db.Model(&types.KnowledgeProcessingSpan{}).Select("1").
+				Where("knowledge_id = ? AND attempt > ?", payload.KnowledgeID, payload.Attempt)
+			row = row.Where("NOT EXISTS (?)", newerAttempts)
+		}
+		if err := row.Updates(map[string]any{
+			"parse_status":  types.ParseStatusFailed,
+			"error_message": errMsg,
+		}).Error; err != nil {
+			logger.Warnf(ctx, "[Housekeeping] mark dead-lettered knowledge %s failed: %v", payload.KnowledgeID, err)
+		}
 	}
 }
 

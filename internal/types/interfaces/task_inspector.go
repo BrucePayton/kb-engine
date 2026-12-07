@@ -101,6 +101,19 @@ type KnowledgeBaseTaskCanceller interface {
 	) (deleted int, cancelled int, err error)
 }
 
+// SyncLogTaskInspector is an optional queue-inspection capability used by
+// housekeeping to reconcile running datasource SyncLogs whose async parse or
+// sync tasks have already left all live queues (e.g. dead-lettered during a
+// transient DB outage). Separated from TaskInspector so lightweight test
+// doubles do not have to implement it.
+type SyncLogTaskInspector interface {
+	// QueuedSyncLogIDs returns every sync_log_id referenced by a pending /
+	// active / scheduled / retry task across scanned queues. supported is
+	// false in Lite mode (no Redis queue) so callers fall back to time-based
+	// staleness checks instead of treating an empty set as "no live tasks".
+	QueuedSyncLogIDs(ctx context.Context) (ids map[string]struct{}, supported bool, err error)
+}
+
 // RuntimeTaskInspector is the optional operator surface implemented by queue
 // backends that retain inspectable task state. It is separate from
 // TaskInspector so Lite mode and light-weight tests do not need to implement

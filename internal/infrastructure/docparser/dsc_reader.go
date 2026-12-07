@@ -529,6 +529,19 @@ func applyFullJitter(base time.Duration) time.Duration {
 	return d
 }
 
+func dscFileSizeBytes(req *types.ReadRequest) int64 {
+	if req == nil {
+		return 0
+	}
+	if len(req.FileContent) > 0 {
+		return int64(len(req.FileContent))
+	}
+	if req.FileSize > 0 {
+		return req.FileSize
+	}
+	return 0
+}
+
 func (c *DSCReader) applyCommonHeaders(h http.Header, req *types.ReadRequest, reqID, tenantUUID, itemUUID, shaHex string) {
 	if c.cfg.APIKey != "" {
 		h.Set("X-API-Key", c.cfg.APIKey)
@@ -537,6 +550,14 @@ func (c *DSCReader) applyCommonHeaders(h http.Header, req *types.ReadRequest, re
 	h.Set("X-Priority", dscPriority(req))
 	h.Set("X-Caller-Service", "kb-engine")
 	h.Set("X-Processing-Pool", "auto")
+	if req != nil {
+		if ext := dscFileType(req.FileName, req.FileType); ext != "" {
+			h.Set("X-File-Ext", ext)
+		}
+		if sizeBytes := dscFileSizeBytes(req); sizeBytes > 0 {
+			h.Set("X-File-Size-Bytes", strconv.FormatInt(sizeBytes, 10))
+		}
+	}
 
 	idemKey := reqID
 	if shaHex != "" {

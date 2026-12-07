@@ -158,6 +158,8 @@ func TestDSCReader_InlineExtractionUUIDv5HeadersAndBlocks(t *testing.T) {
 	assert.Equal(t, "batch", capturedHeaders.Get("X-Priority"))
 	assert.Equal(t, "kb-engine", capturedHeaders.Get("X-Caller-Service"))
 	assert.Equal(t, "auto", capturedHeaders.Get("X-Processing-Pool"))
+	assert.Equal(t, "docx", capturedHeaders.Get("X-File-Ext"))
+	assert.Equal(t, "22", capturedHeaders.Get("X-File-Size-Bytes"))
 	assert.NotEmpty(t, capturedHeaders.Get("Idempotency-Key"))
 
 	// Verify deterministic UUIDv5 matching Python uuid.uuid5(NAMESPACE_URL, ...)
@@ -191,6 +193,8 @@ func TestDSCReader_StreamAndSourceRefRouting(t *testing.T) {
 		case dscExtractionsStreamPath:
 			streamCalled.Store(true)
 			assert.Equal(t, "interactive", r.Header.Get("X-Priority"))
+			assert.Equal(t, "pdf", r.Header.Get("X-File-Ext"))
+			assert.Equal(t, "21", r.Header.Get("X-File-Size-Bytes"))
 			mr, err := r.MultipartReader()
 			require.NoError(t, err)
 			var gotMeta dscExtractionMetadata
@@ -219,6 +223,8 @@ func TestDSCReader_StreamAndSourceRefRouting(t *testing.T) {
 			})
 		case dscExtractionsPath:
 			sourceRefCalled.Store(true)
+			assert.Equal(t, "pdf", r.Header.Get("X-File-Ext"))
+			assert.Equal(t, "62914560", r.Header.Get("X-File-Size-Bytes"))
 			var reqBody dscExtractionJSONRequest
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&reqBody))
 			require.Nil(t, reqBody.ContentB64)

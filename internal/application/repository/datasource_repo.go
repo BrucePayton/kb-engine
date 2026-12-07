@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/datasource"
@@ -736,6 +737,103 @@ func (r *SyncLogRepository) FinalizeAsyncEnumeration(
 		return nil, err
 	}
 	return updated, nil
+}
+
+// ReconcileOrphanedRunningSyncLog converges a SyncLog left in "running" state
+// after all of its live queue tasks have exited (for example, when a transient
+// database outage prevented dead-letter callbacks from recording terminal parse
+// failures). Returns (true, nil) when the row transitioned to a terminal state.
+func (r *SyncLogRepository) ReconcileOrphanedRunningSyncLog(
+	ctx context.Context, syncLogID string, cutoff time.Time, reason string,
+) (bool, error) {
+	if syncLogID == "" {
+		return false, nil
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "no live sync or async parse tasks remain in queue (reconciled by housekeeping)"
+	}
+	var transitioned bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		syncLog, err := lockSyncLogForUpdate(tx, syncLogID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if syncLog.Status != types.SyncLogStatusRunning {
+			return nil
+		}
+		lastTouch := syncLog.UpdatedAt
+		if lastTouch.IsZero() {
+			lastTouch = syncLog.StartedAt
+		}
+		if lastTouch.After(cutoff) {
+			return nil
+		}
+
+		res := parseSyncLogResultOrEmpty(syncLog)
+		if res.AsyncParse != nil && res.AsyncParse.EnumerationDone {
+			completed := res.AsyncParse.Succeeded + res.AsyncParse.Failed
+			missing := max(0, res.AsyncParse.Enqueued-completed)
+			if missing > 0 {
+				res.AsyncParse.Failed += missing
+				res.Failed += missing
+				if len(res.Errors) < 100 {
+					res.Errors = append(res.Errors, types.SyncItemError{
+						Code:    "parse_reconciled",
+						Title:   "async_parse_reconcile",
+						Message: fmt.Sprintf("%d async document parse task(s) exited queue without reporting outcome: %s", missing, reason),
+					})
+				}
+			}
+			res.AsyncParse.Pending = 0
+			if err := convergeSyncLogTx(tx, syncLog, res); err != nil {
+				return err
+			}
+			transitioned = true
+			return nil
+		}
+
+		// Enumeration itself never finished and no live sync task remains.
+		if res.AsyncParse != nil {
+			res.AsyncParse.CompletedTasks = nil
+			res.AsyncParse.Pending = 0
+		}
+		now := time.Now().UTC()
+		resultJSON, err := res.ToJSON()
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&types.SyncLog{}).
+			Where("id = ?", syncLog.ID).
+			Updates(map[string]interface{}{
+				"status":        types.SyncLogStatusFailed,
+				"finished_at":   &now,
+				"error_message": reason,
+				"result":        resultJSON,
+				"updated_at":    now,
+			}).Error; err != nil {
+			return err
+		}
+		if tx.Migrator().HasTable(&types.DataSource{}) && syncLog.DataSourceID != "" {
+			dsStatus := gorm.Expr("CASE WHEN status = ? THEN status ELSE ? END",
+				types.DataSourceStatusPaused, types.DataSourceStatusError)
+			if err := tx.Model(&types.DataSource{}).
+				Where("id = ?", syncLog.DataSourceID).
+				Updates(map[string]interface{}{
+					"status":           dsStatus,
+					"last_sync_result": resultJSON,
+					"error_message":    reason,
+					"updated_at":       now,
+				}).Error; err != nil {
+				return err
+			}
+		}
+		transitioned = true
+		return nil
+	})
+	return transitioned, err
 }
 
 // PatchSyncSettings never writes runtime state or fields omitted by the request.

@@ -2,6 +2,7 @@ package interfaces
 
 import (
 	"context"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/hibiken/asynq"
@@ -155,4 +156,5 @@ type AsyncParseSyncLogRepository interface {
 	RecordAsyncParseOutcome(ctx context.Context, syncLogID string, succeeded bool, itemErr *types.SyncItemError, taskKey ...string) error
 	FinalizeIfDrained(ctx context.Context, syncLogID string) error
 	FinalizeAsyncEnumeration(ctx context.Context, syncLogID string, enumResult *types.SyncResult, asyncEnqueued int) (*types.SyncLog, error)
+	ReconcileOrphanedRunningSyncLog(ctx context.Context, syncLogID string, cutoff time.Time, reason string) (bool, error)
 }
