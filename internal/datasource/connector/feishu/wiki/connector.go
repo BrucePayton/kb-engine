@@ -20,12 +20,29 @@ import (
 // the same code, for Lark: the two clouds expose an identical wiki/docx/drive
 // API surface. A core.Region picks the cloud — see region.go.
 type Connector struct {
-	region core.Region
+	region   core.Region
+	resolver core.DelegatedAuthorizationResolver
 }
 
 // NewConnector creates a connector for the given region (RegionFeishu or RegionLark).
 func NewConnector(region core.Region) *Connector {
 	return &Connector{region: region}
+}
+
+func NewConnectorWithAuthorizationResolver(region core.Region, resolver core.DelegatedAuthorizationResolver) *Connector {
+	return &Connector{region: region, resolver: resolver}
+}
+
+func (c *Connector) newClient(ctx context.Context, config *types.DataSourceConfig) (*core.Client, *core.Config, error) {
+	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	if err != nil {
+		return nil, nil, err
+	}
+	client, err := core.NewClientForDataSource(ctx, config, feishuConfig, c.resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client, feishuConfig, nil
 }
 
 // Feishu supports resumable streaming sync; the service prefers FetchStream over
@@ -48,12 +65,10 @@ func (c *Connector) Type() string {
 
 // Validate verifies that the Feishu configuration is valid by testing connectivity.
 func (c *Connector) Validate(ctx context.Context, config *types.DataSourceConfig) error {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, _, err := c.newClient(ctx, config)
 	if err != nil {
 		return err
 	}
-
-	client := core.NewClient(feishuConfig)
 	if err := client.Ping(ctx); err != nil {
 		return fmt.Errorf("feishu connection failed: %w", err)
 	}
@@ -73,17 +88,22 @@ func (c *Connector) Validate(ctx context.Context, config *types.DataSourceConfig
 func (c *Connector) ListResources(
 	ctx context.Context, config *types.DataSourceConfig, parentID string,
 ) ([]types.Resource, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-
-	client := core.NewClient(feishuConfig)
 
 	if parentID == "" {
 		spaces, err := client.ListWikiSpaces(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("list feishu wiki spaces: %w", err)
+		}
+		if feishuConfig.AuthorizationMode == core.AuthorizationModeUserDelegated {
+			if personal, getErr := client.GetWikiSpace(ctx, "my_library"); getErr != nil {
+				return nil, fmt.Errorf("get personal feishu wiki library: %w", getErr)
+			} else if !containsWikiSpace(spaces, personal.SpaceID) {
+				spaces = append([]core.WikiSpace{personal}, spaces...)
+			}
 		}
 
 		resources := make([]types.Resource, 0, len(spaces))
@@ -118,6 +138,15 @@ func (c *Connector) ListResources(
 	return resources, nil
 }
 
+func containsWikiSpace(spaces []core.WikiSpace, spaceID string) bool {
+	for _, space := range spaces {
+		if space.SpaceID == spaceID {
+			return true
+		}
+	}
+	return false
+}
+
 // ResolveResourceAncestors returns the resource IDs of every parent that has to
 // be expanded so the lazily-loaded picker can reveal each given selection. For a
 // selected node "spaceID:nodeToken" that is its space plus every intermediate
@@ -126,11 +155,10 @@ func (c *Connector) ListResources(
 func (c *Connector) ResolveResourceAncestors(
 	ctx context.Context, config *types.DataSourceConfig, resourceIDs []string,
 ) ([]string, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, _, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	client := core.NewClient(feishuConfig)
 
 	seen := make(map[string]bool)
 	ancestors := make([]string, 0)
@@ -199,11 +227,10 @@ func (c *Connector) ResolveResourceAncestors(
 // Defensive fallback path - the service prefers FetchStream when the connector
 // implements StreamingConnector.
 func (c *Connector) FetchAll(ctx context.Context, config *types.DataSourceConfig, resourceIDs []string) ([]types.FetchedItem, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	client := core.NewClient(feishuConfig)
 	return core.FetchAllEngine(ctx, client, config, resourceIDs,
 		&wikiOps{region: c.region, parseMode: feishuConfig.ParseMode})
 }
@@ -214,11 +241,10 @@ func (c *Connector) FetchAll(ctx context.Context, config *types.DataSourceConfig
 // failure-doesn't-advance-cursor semantics apply here too (previously this path
 // advanced the cursor before fetching, a latent #2136 bug).
 func (c *Connector) FetchIncremental(ctx context.Context, config *types.DataSourceConfig, cursor *types.SyncCursor) ([]types.FetchedItem, *types.SyncCursor, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, nil, err
 	}
-	client := core.NewClient(feishuConfig)
 	ops := &wikiOps{region: c.region, parseMode: feishuConfig.ParseMode}
 	if len(config.ResourceIDs) == 0 {
 		return nil, nil, errors.New(ops.EmptyResourceIDsError())
@@ -238,11 +264,10 @@ func (c *Connector) FetchStream(
 	ctx context.Context, config *types.DataSourceConfig,
 	cursor *types.SyncCursor, h datasource.StreamHandler,
 ) (*types.SyncCursor, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	client := core.NewClient(feishuConfig)
 	ops := &wikiOps{region: c.region, parseMode: feishuConfig.ParseMode}
 	if len(config.ResourceIDs) == 0 {
 		return nil, errors.New(ops.EmptyResourceIDsError())
@@ -255,11 +280,10 @@ func (c *Connector) FetchFullStream(
 	ctx context.Context, config *types.DataSourceConfig,
 	cursor *types.SyncCursor, h datasource.StreamHandler,
 ) (*types.SyncCursor, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	client := core.NewClient(feishuConfig)
 	ops := &wikiOps{region: c.region, parseMode: feishuConfig.ParseMode}
 	if len(config.ResourceIDs) == 0 {
 		return nil, errors.New(ops.EmptyResourceIDsError())

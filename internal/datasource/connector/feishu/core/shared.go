@@ -254,8 +254,30 @@ func ParseFeishuConfig(config *types.DataSourceConfig, region Region) (*Config, 
 		return nil, fmt.Errorf("parse %s credentials: %w", region.ConnectorType, err)
 	}
 
-	if feishuConfig.AppID == "" || feishuConfig.AppSecret == "" {
-		return nil, fmt.Errorf("%s app_id and app_secret are required", region.ConnectorType)
+	var rawMode string
+	if config.Settings != nil {
+		rawMode, _ = config.Settings["auth_mode"].(string)
+	}
+	mode, err := ParseAuthorizationMode(rawMode)
+	if err != nil {
+		return nil, err
+	}
+	feishuConfig.AuthorizationMode = mode
+	if config.Settings != nil {
+		if authorizationID, ok := config.Settings["authorization_id"].(string); ok {
+			feishuConfig.AuthorizationID = strings.TrimSpace(authorizationID)
+		}
+	}
+
+	switch mode {
+	case AuthorizationModeApplication:
+		if feishuConfig.AppID == "" || feishuConfig.AppSecret == "" {
+			return nil, fmt.Errorf("%s app_id and app_secret are required", region.ConnectorType)
+		}
+	case AuthorizationModeUserDelegated:
+		if strings.TrimSpace(feishuConfig.UserAccessToken) == "" && feishuConfig.AuthorizationID == "" {
+			return nil, fmt.Errorf("%s authorization_id is required for user delegated authorization", region.ConnectorType)
+		}
 	}
 
 	if feishuConfig.BaseURL == "" {

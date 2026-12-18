@@ -10,6 +10,8 @@ import (
 // Provides high-level operations for wiki page CRUD, link management,
 // and chunk synchronization.
 type WikiPageService interface {
+	ImportFolders(ctx context.Context, kbID string, tenantID uint64, nodes []types.WikiFolderTreeNode) (*types.WikiFolderImportResult, error)
+
 	// CreatePage creates a new wiki page, parses outbound links, updates
 	// bidirectional link references, and syncs to chunks for retrieval.
 	CreatePage(ctx context.Context, page *types.WikiPage) (*types.WikiPage, error)
@@ -265,6 +267,8 @@ type WikiPageService interface {
 
 // WikiPageRepository defines the wiki page data persistence interface.
 type WikiPageRepository interface {
+	ImportFolders(ctx context.Context, folders []*types.WikiFolder) (*types.WikiFolderImportResult, error)
+
 	// Create inserts a new wiki page record.
 	Create(ctx context.Context, page *types.WikiPage) error
 

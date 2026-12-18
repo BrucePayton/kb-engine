@@ -214,7 +214,8 @@ func resolveKBCreatorByKBID(
 	if kb.TenantID != tenantID {
 		return "", middleware.ErrResourceNotFound
 	}
-	return kb.CreatorID, nil
+	callerUID, _ := types.UserIDFromContext(ctx)
+	return kb.EffectiveCreatorForCaller(callerUID), nil
 }
 
 // resolveKBCreatorByKnowledgeID is the shared body for the knowledge /

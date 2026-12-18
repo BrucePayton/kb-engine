@@ -663,7 +663,8 @@ func (s *knowledgeService) GetOwningKBCreatorID(ctx context.Context, knowledgeID
 	if kb == nil {
 		return "", repository.ErrKnowledgeBaseNotFound
 	}
-	return kb.CreatorID, nil
+	callerUID, _ := types.UserIDFromContext(ctx)
+	return kb.EffectiveCreatorForCaller(callerUID), nil
 }
 
 // ListKnowledgeByKnowledgeBaseID returns all knowledge entries in a knowledge base
@@ -862,6 +863,12 @@ func (s *knowledgeService) UpdateKnowledge(ctx context.Context, knowledge *types
 	// if need other fields update, please add here
 	if knowledge.Title != "" {
 		record.Title = knowledge.Title
+	}
+	if knowledge.EnableStatus == "enabled" || knowledge.EnableStatus == "disabled" {
+		if knowledge.EnableStatus == "enabled" && strings.EqualFold(strings.TrimSpace(record.ParseStatus), types.ManualKnowledgeStatusDraft) {
+			return werrors.NewBadRequestError("draft manual knowledge cannot be enabled before publish")
+		}
+		record.EnableStatus = knowledge.EnableStatus
 	}
 	if knowledge.DescriptionSpecified {
 		record.Description = knowledge.Description

@@ -3131,6 +3131,7 @@ func (s *knowledgeService) RegenerateKnowledgeSummary(
 		for _, chunk := range existingSummaries {
 			chunk.Content = summaryChunkContent
 			chunk.SourceContent = chunk.Content
+			chunk.ParentChunkID = textChunks[0].ID
 			chunk.IsEnabled = true
 			chunk.UpdatedAt = time.Now()
 			if err := s.chunkRepo.UpdateChunk(ctx, chunk); err != nil {

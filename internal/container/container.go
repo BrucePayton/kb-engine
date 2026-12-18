@@ -67,6 +67,7 @@ import (
 	confluenceConnector "github.com/Tencent/WeKnora/internal/datasource/connector/confluence"
 	dingtalkConnector "github.com/Tencent/WeKnora/internal/datasource/connector/dingtalk"
 	"github.com/Tencent/WeKnora/internal/datasource/connector/feishu/core"
+	feishuDelegated "github.com/Tencent/WeKnora/internal/datasource/connector/feishu/delegated"
 	"github.com/Tencent/WeKnora/internal/datasource/connector/feishu/drive"
 	"github.com/Tencent/WeKnora/internal/datasource/connector/feishu/wiki"
 	gitlabConnector "github.com/Tencent/WeKnora/internal/datasource/connector/gitlab"
@@ -208,6 +209,8 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(service.NewWebSearchStateService))
 	must(container.Provide(repository.NewDataSourceRepository))
 	must(container.Provide(repository.NewSyncLogRepository))
+	must(container.Provide(repository.NewFeishuAuthorizationRepository))
+	must(container.Provide(feishuDelegated.NewResolver))
 	must(container.Provide(repository.NewListingCheckpointRepository))
 	must(container.Provide(repository.NewWikiPageRepository))
 	must(container.Provide(repository.NewWikiRecoveryRepository))
@@ -566,6 +569,9 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(initConnectorRegistry))
 	must(container.Provide(datasource.NewScheduler))
 	must(container.Provide(service.NewDataSourceService))
+	must(container.Provide(service.NewFeishuAuthorizationService))
+	must(container.Provide(service.NewFeishuAuthorizationRefreshRunner))
+	must(container.Invoke(startFeishuAuthorizationRefresh))
 	must(container.Invoke(startDataSourceScheduler))
 	logger.Debugf(ctx, "[Container] Data source sync framework registered")
 	must(container.Invoke(startAuditLogRetention))
@@ -787,6 +793,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewModelCredentialsHandler))
 	must(container.Provide(handler.NewWebSearchProviderCredentialsHandler))
 	must(container.Provide(handler.NewDataSourceCredentialsHandler))
+	must(container.Provide(handler.NewFeishuAuthorizationHandler))
 	must(container.Provide(handler.NewWebSearchHandler))
 	must(container.Provide(handler.NewWebSearchProviderHandler))
 	must(container.Provide(handler.NewVectorStoreHandler))
@@ -2107,24 +2114,24 @@ func registerIMService(imService *imPkg.Service, cleaner interfaces.ResourceClea
 // initConnectorRegistry creates and populates the connector registry with all available connectors.
 // Aggregates registration errors via errors.Join so a misconfigured or duplicated connector fails
 // container initialization loudly instead of silently disabling the feature at runtime.
-func initConnectorRegistry() (*datasource.ConnectorRegistry, error) {
+func initConnectorRegistry(resolver core.DelegatedAuthorizationResolver) (*datasource.ConnectorRegistry, error) {
 	registry := datasource.NewConnectorRegistry()
 
 	var errs error
-	if err := registry.Register(wiki.NewConnector(core.RegionFeishu)); err != nil {
+	if err := registry.Register(wiki.NewConnectorWithAuthorizationResolver(core.RegionFeishu, resolver)); err != nil {
 		errs = errors.Join(errs, fmt.Errorf("register feishu connector: %w", err))
 	}
 	// Lark is Feishu's international cloud: same connector, different host/tenant.
-	if err := registry.Register(wiki.NewConnector(core.RegionLark)); err != nil {
+	if err := registry.Register(wiki.NewConnectorWithAuthorizationResolver(core.RegionLark, resolver)); err != nil {
 		errs = errors.Join(errs, fmt.Errorf("register lark connector: %w", err))
 	}
 	// Feishu/Lark Drive (云盘) mode: different connector type so the registry
 	// dispatches to the Drive connector. Shares core.Client/Region/export logic
 	// with the wiki connector. See 飞书云盘数据源设计.md / ADR-0001.
-	if err := registry.Register(drive.NewDriveConnector(core.RegionFeishuDrive)); err != nil {
+	if err := registry.Register(drive.NewDriveConnectorWithAuthorizationResolver(core.RegionFeishuDrive, resolver)); err != nil {
 		errs = errors.Join(errs, fmt.Errorf("register feishu_drive connector: %w", err))
 	}
-	if err := registry.Register(drive.NewDriveConnector(core.RegionLarkDrive)); err != nil {
+	if err := registry.Register(drive.NewDriveConnectorWithAuthorizationResolver(core.RegionLarkDrive, resolver)); err != nil {
 		errs = errors.Join(errs, fmt.Errorf("register lark_drive connector: %w", err))
 	}
 	if err := registry.Register(notionConnector.NewConnector()); err != nil {
@@ -2336,6 +2343,16 @@ func startAuditLogRetention(
 	runner.Start(context.Background())
 	cleaner.RegisterWithName("AuditLogRetentionRunner", func() error {
 		runner.StopWithin(cleanupStepTimeout)
+		return nil
+	})
+}
+
+func startFeishuAuthorizationRefresh(
+	runner *service.FeishuAuthorizationRefreshRunner, cleaner interfaces.ResourceCleaner,
+) {
+	runner.Start(context.Background())
+	cleaner.RegisterWithName("FeishuAuthorizationRefreshRunner", func() error {
+		runner.Stop()
 		return nil
 	})
 }

@@ -233,6 +233,11 @@ type DataSourceConfig struct {
 
 	// Connector-specific configuration
 	Settings map[string]interface{} `json:"settings"`
+
+	// TenantID is runtime-only connector context. Delegated authorization
+	// resolvers use it to enforce tenant isolation when resolving the non-secret
+	// authorization_id stored in Settings.
+	TenantID uint64 `json:"-"`
 }
 
 // HasCredentials reports whether the credentials map carries any value at
@@ -246,6 +251,16 @@ func (d DataSourceConfig) HasCredentials() bool {
 // stored. RSS feed URLs are non-secret configuration (settings); only
 // auth_headers count as credentials for that connector.
 func (d DataSourceConfig) HasConfiguredCredentials(connectorType string) bool {
+	switch connectorType {
+	case ConnectorTypeFeishu, ConnectorTypeLark, ConnectorTypeFeishuDrive, ConnectorTypeLarkDrive:
+		if d.Settings != nil {
+			if mode, _ := d.Settings["auth_mode"].(string); strings.TrimSpace(mode) == "user_delegated" {
+				if authID, _ := d.Settings["authorization_id"].(string); strings.TrimSpace(authID) != "" {
+					return true
+				}
+			}
+		}
+	}
 	if len(d.Credentials) == 0 {
 		return false
 	}

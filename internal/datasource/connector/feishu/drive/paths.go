@@ -29,6 +29,9 @@ import (
 func (o *driveOps) driveFolderName(
 	ctx context.Context, client *core.Client, folderToken string,
 ) (name string, resolved bool) {
+	if folderToken == "" || folderToken == personalDriveRootID || folderToken == accessibleDriveRootID {
+		return "", false
+	}
 	if o.folderNames == nil {
 		o.folderNames = make(map[string]string)
 	}
@@ -66,9 +69,12 @@ func (o *driveOps) listDriveFilesForResource(
 	}
 
 	if fileToken == "" {
+		if rootFolderToken == accessibleDriveRootID {
+			return client.SearchAccessibleDriveFilesAllPages(ctx)
+		}
 		// The selected root folder maps to a top-level KB folder named after
 		// it: documents directly under it land in folder_path "<根名>".
-		files, dirPaths, failures := core.WalkDriveTree(ctx, client, rootFolderToken, rootBase)
+		files, dirPaths, failures := core.WalkDriveTree(ctx, client, driveAPIFolderToken(rootFolderToken), rootBase)
 		o.dirPaths = dirPaths
 		return files, partialDriveError(failures)
 	}
@@ -80,7 +86,16 @@ func (o *driveOps) listDriveFilesForResource(
 	}
 	entries, cached := o.rootEntries[rootFolderToken]
 	if !cached {
-		if listed, err := client.ListDriveFilesAllPages(ctx, rootFolderToken); err == nil {
+		var (
+			listed []core.DriveFile
+			err    error
+		)
+		if rootFolderToken == accessibleDriveRootID {
+			listed, err = client.SearchAccessibleDriveFilesAllPages(ctx)
+		} else {
+			listed, err = client.ListDriveFilesAllPages(ctx, driveAPIFolderToken(rootFolderToken))
+		}
+		if err == nil {
 			entries = listed
 			o.rootEntries[rootFolderToken] = listed
 		}
@@ -118,10 +133,17 @@ func (o *driveOps) listDriveFilesForResource(
 			return nil, &core.SelectedResourceDeletedError{Token: fileToken, Cause: failure.Err}
 		}
 		if failure.FolderToken == fileToken && isDriveNotFolderError(failure.Err) {
+			if rootFolderToken == accessibleDriveRootID {
+				all, searchErr := client.SearchAccessibleDriveFilesAllPages(ctx)
+				if searchErr != nil {
+					return nil, searchErr
+				}
+				return filterDriveFileByToken(all, fileToken), nil
+			}
 			// Only nested single files need the legacy root search: Drive
 			// exposes no single-file parent query. Never use this fallback for
 			// permission/transport failures, which must retain the old cursor.
-			rootFiles, rootDirs, rootFailures := core.WalkDriveTree(ctx, client, rootFolderToken, rootBase)
+			rootFiles, rootDirs, rootFailures := core.WalkDriveTree(ctx, client, driveAPIFolderToken(rootFolderToken), rootBase)
 			o.dirPaths = rootDirs
 			matched := filterDriveFileByToken(rootFiles, fileToken)
 			if len(matched) == 0 && len(rootFailures) == 0 {

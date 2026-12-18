@@ -359,6 +359,22 @@ func RegisterDataSourceRoutes(
 	}
 }
 
+// RegisterFeishuAuthorizationRoutes manages the tenant OAuth application and
+// the current user's delegated Feishu identity.
+func RegisterFeishuAuthorizationRoutes(r *gin.RouterGroup, h *handler.FeishuAuthorizationHandler, g *rbacGuards) {
+	if h == nil {
+		return
+	}
+	routes := g.apiKeyGroup(r.Group("/feishu-oauth"), apiKeyManageDataSources(apiKeyFullAccess()))
+	routes.GET("/apps", g.Admin(), h.ListApps)
+	routes.POST("/apps", g.Admin(), h.CreateApp)
+	routes.POST("/device", g.Admin(), h.StartDevice)
+	routes.POST("/device/start", g.Admin(), h.StartDevice)
+	routes.GET("/device/:attempt_id", g.Admin(), h.PollDevice)
+	routes.GET("/authorizations", g.Admin(), h.ListAuthorizations)
+	routes.DELETE("/authorizations/:id", g.Admin(), h.Revoke)
+}
+
 // RegisterWeKnoraCloudRoutes 注册 WeKnoraCloud 初始化路由
 // RegisterWeKnoraCloudRoutes registers the WeKnoraCloud credential
 // management endpoints. SaveCredentials persists external SaaS keys

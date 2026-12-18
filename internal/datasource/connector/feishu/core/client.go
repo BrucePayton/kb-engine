@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // Client wraps the Feishu Open Platform API for document/wiki operations.
@@ -27,7 +29,8 @@ type Client struct {
 	// location renders bitable date cells in the table's timezone (default GMT+8).
 	location *time.Location
 
-	httpClient *http.Client
+	httpClient    *http.Client
+	tokenProvider AccessTokenProvider
 	// jsonLimit caps each API response body; a field so tests can lower it
 	// without materialising the production limit.
 	jsonLimit int64
@@ -36,6 +39,28 @@ type Client struct {
 	tokenMu    sync.Mutex
 	tokenCache string
 	tokenExpAt time.Time
+}
+
+// AccessTokenProvider supplies the identity-bound token used by every Feishu
+// request. Implementations may cache/refresh tokens, but must never switch the
+// authorization subject as a fallback.
+type AccessTokenProvider interface {
+	AccessToken(ctx context.Context) (string, error)
+}
+
+// DelegatedAuthorizationResolver resolves the non-secret authorization ID in a
+// data source to an identity-bound, refresh-capable token provider.
+type DelegatedAuthorizationResolver interface {
+	ResolveAccessTokenProvider(ctx context.Context, tenantID uint64, authorizationID string) (AccessTokenProvider, error)
+}
+
+type staticAccessTokenProvider struct{ token string }
+
+func (p staticAccessTokenProvider) AccessToken(context.Context) (string, error) {
+	if strings.TrimSpace(p.token) == "" {
+		return "", fmt.Errorf("feishu user access token is empty")
+	}
+	return p.token, nil
 }
 
 // maxJSONResponseBytes bounds every API response body. Document and wiki
@@ -130,7 +155,7 @@ func (c *Client) tz() *time.Location {
 
 // NewClient creates a new Feishu API client.
 func NewClient(config *Config) *Client {
-	return &Client{
+	client := &Client{
 		baseURL:    config.GetBaseURL(),
 		appID:      config.AppID,
 		appSecret:  config.AppSecret,
@@ -138,6 +163,46 @@ func NewClient(config *Config) *Client {
 		httpClient: datasource.NewConnectorHTTPClient(30 * time.Second),
 		jsonLimit:  maxJSONResponseBytes,
 	}
+	if config.AuthorizationMode == AuthorizationModeUserDelegated {
+		client.tokenProvider = staticAccessTokenProvider{token: config.UserAccessToken}
+	}
+	return client
+}
+
+// NewClientWithTokenProvider constructs a client whose identity lifecycle is
+// managed externally.
+func NewClientWithTokenProvider(config *Config, provider AccessTokenProvider) *Client {
+	client := NewClient(config)
+	client.tokenProvider = provider
+	return client
+}
+
+// NewClientForDataSource selects the explicit authorization strategy.
+func NewClientForDataSource(
+	ctx context.Context, dataSourceConfig *types.DataSourceConfig, config *Config, resolver DelegatedAuthorizationResolver,
+) (*Client, error) {
+	if config.AuthorizationMode != AuthorizationModeUserDelegated || config.AuthorizationID == "" {
+		return NewClient(config), nil
+	}
+	if resolver == nil {
+		return nil, fmt.Errorf("feishu delegated authorization resolver is not configured")
+	}
+	provider, err := resolver.ResolveAccessTokenProvider(ctx, dataSourceConfig.TenantID, config.AuthorizationID)
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return nil, fmt.Errorf("feishu delegated authorization %s was not found", config.AuthorizationID)
+	}
+	return NewClientWithTokenProvider(config, provider), nil
+}
+
+// GetAccessToken returns the token for the configured identity.
+func (c *Client) GetAccessToken(ctx context.Context) (string, error) {
+	if c.tokenProvider != nil {
+		return c.tokenProvider.AccessToken(ctx)
+	}
+	return c.GetTenantAccessToken(ctx)
 }
 
 // GetTenantAccessToken retrieves (or returns cached) tenant access token.
@@ -216,6 +281,16 @@ func isFeishuTokenRejected(status int, body []byte) bool {
 // afterwards. A refresh must happen before rejoining the gate, otherwise requests
 // that have already been paced can pile up behind tokenMu and then burst together.
 func (c *Client) waitForRequestToken(ctx context.Context, gate *feishuRequestGate) (string, error) {
+	if c.tokenProvider != nil {
+		token, err := c.tokenProvider.AccessToken(ctx)
+		if err != nil {
+			return "", err
+		}
+		if err := gate.wait(ctx); err != nil {
+			return "", err
+		}
+		return token, nil
+	}
 	for {
 		token, err := c.GetTenantAccessToken(ctx)
 		if err != nil {
@@ -278,7 +353,7 @@ func (c *Client) DoRequest(ctx context.Context, method, path string, body interf
 	)
 	backoff := feishuRetryBackoff
 
-	_, err := c.GetTenantAccessToken(ctx)
+	_, err := c.GetAccessToken(ctx)
 	if err != nil {
 		return err
 	}
@@ -471,6 +546,121 @@ func (c *Client) ListWikiSpaces(ctx context.Context) ([]WikiSpace, error) {
 	return allSpaces, nil
 }
 
+// SearchAccessibleDriveFilesAllPages discovers Drive documents visible to the
+// current delegated user, including shared documents outside "My Space".
+func (c *Client) SearchAccessibleDriveFilesAllPages(ctx context.Context) ([]DriveFile, error) {
+	const pageSize = 20
+	docTypes := []string{"DOC", "DOCX", "SHEET", "BITABLE", "FILE", "FOLDER"}
+	pageToken := ""
+	seenPageTokens := make(map[string]bool)
+	seenFiles := make(map[string]bool)
+	var files []DriveFile
+
+	for {
+		body := map[string]interface{}{
+			"query":     "",
+			"page_size": pageSize,
+			"doc_filter": map[string]interface{}{
+				"doc_types": docTypes,
+				"sort_type": "EDIT_TIME",
+			},
+		}
+		if pageToken != "" {
+			body["page_token"] = pageToken
+		}
+
+		var resp DriveDocumentSearchResponse
+		if err := c.DoRequest(ctx, http.MethodPost, "/open-apis/search/v2/doc_wiki/search", body, &resp); err != nil {
+			return nil, fmt.Errorf("search accessible Feishu documents: %w", err)
+		}
+		if resp.Code != 0 {
+			return nil, fmt.Errorf("search accessible Feishu documents error: code=%d msg=%s", resp.Code, resp.Msg)
+		}
+
+		for _, result := range resp.Data.Results {
+			file, ok := driveFileFromSearchResult(result)
+			if !ok {
+				continue
+			}
+			key := file.Type + ":" + file.Token
+			if seenFiles[key] {
+				continue
+			}
+			seenFiles[key] = true
+			files = append(files, file)
+		}
+
+		next := resp.Data.PageToken
+		if next == "" {
+			next = resp.Data.PaginationToken
+		}
+		if !resp.Data.HasMore || next == "" {
+			break
+		}
+		if seenPageTokens[next] {
+			return nil, fmt.Errorf("search accessible Feishu documents returned a repeated page token")
+		}
+		seenPageTokens[next] = true
+		pageToken = next
+	}
+
+	logger.Infof(ctx, "[FeishuDrive] delegated document search discovered %d accessible resources", len(files))
+	return files, nil
+}
+
+func driveFileFromSearchResult(result DriveDocumentSearchResult) (DriveFile, bool) {
+	token := strings.TrimSpace(result.ResultMeta.Token)
+	objType := strings.ToLower(strings.TrimSpace(result.ResultMeta.DocTypes))
+	if objType == "" {
+		objType = strings.ToLower(strings.TrimSpace(result.EntityType))
+	}
+	switch objType {
+	case "doc", "docx", "sheet", "bitable", "file", "folder":
+	default:
+		return DriveFile{}, false
+	}
+	if token == "" {
+		return DriveFile{}, false
+	}
+	title := stripFeishuSearchHighlights(result.TitleHighlighted)
+	if title == "" {
+		title = token
+	}
+	return DriveFile{
+		Token:        token,
+		Name:         title,
+		Type:         objType,
+		URL:          result.ResultMeta.URL,
+		CreatedTime:  strconv.FormatInt(result.ResultMeta.CreateTime, 10),
+		ModifiedTime: strconv.FormatInt(result.ResultMeta.UpdateTime, 10),
+		OwnerID:      result.ResultMeta.OwnerID,
+	}, true
+}
+
+func stripFeishuSearchHighlights(value string) string {
+	replacer := strings.NewReplacer("<h>", "", "</h>", "", "<hb>", "", "</hb>", "")
+	return strings.TrimSpace(replacer.Replace(value))
+}
+
+// GetWikiSpace returns one Wiki space ("my_library" resolves the caller's personal wiki).
+func (c *Client) GetWikiSpace(ctx context.Context, spaceID string) (WikiSpace, error) {
+	path := "/open-apis/wiki/v2/spaces/" + url.PathEscape(spaceID)
+	if spaceID == "my_library" {
+		path += "?lang=zh"
+	}
+	var resp WikiSpaceGetResponse
+	if err := c.DoRequest(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return WikiSpace{}, fmt.Errorf("get wiki space: %w", err)
+	}
+	if resp.Code != 0 {
+		return WikiSpace{}, fmt.Errorf("get wiki space error: code=%d msg=%s", resp.Code, resp.Msg)
+	}
+	if resp.Data.Space.SpaceID == "" {
+		return WikiSpace{}, fmt.Errorf("get wiki space returned an empty space_id")
+	}
+	return resp.Data.Space, nil
+}
+
 // ListWikiNodes returns all nodes (documents) under a wiki space.
 // If parentNodeToken is empty, returns top-level nodes.
 func (c *Client) ListWikiNodes(ctx context.Context, spaceID string, parentNodeToken string) ([]WikiNode, error) {
@@ -583,9 +773,9 @@ func (c *Client) getDocumentRawContent(ctx context.Context, documentID string) (
 	return resp.Data.Content, nil
 }
 
-// Ping verifies the credentials by attempting to get a tenant access token.
+// Ping verifies the credentials by attempting to get an access token.
 func (c *Client) Ping(ctx context.Context) error {
-	_, err := c.GetTenantAccessToken(ctx)
+	_, err := c.GetAccessToken(ctx)
 	return err
 }
 
@@ -741,7 +931,7 @@ func (c *Client) downloadMediaFile(ctx context.Context, fileToken string) ([]byt
 
 // downloadRawBytes performs an authenticated GET and returns the raw response body.
 func (c *Client) downloadRawBytes(ctx context.Context, path string) ([]byte, error) {
-	_, err := c.GetTenantAccessToken(ctx)
+	_, err := c.GetAccessToken(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -880,16 +1070,14 @@ func (c *Client) downloadRawBytes(ctx context.Context, path string) ([]byte, err
 func (c *Client) listDriveFiles(
 	ctx context.Context, folderToken, pageToken string,
 ) ([]DriveFile, string, bool, error) {
-	if folderToken == "" {
-		return nil, "", false, fmt.Errorf("root folder not supported; specify a concrete folder_token " +
-			"(root folder is not paginated and does not return shortcuts)")
-	}
-
-	path := "/open-apis/drive/v1/files?folder_token=" + url.QueryEscape(folderToken)
-	path += "&page_size=200" // max
-	path += "&order_by=EditedTime&direction=DESC"
-	if pageToken != "" {
-		path += "&page_token=" + url.QueryEscape(pageToken)
+	path := "/open-apis/drive/v1/files"
+	if folderToken != "" {
+		path += "?folder_token=" + url.QueryEscape(folderToken)
+		path += "&page_size=200" // max
+		path += "&order_by=EditedTime&direction=DESC"
+		if pageToken != "" {
+			path += "&page_token=" + url.QueryEscape(pageToken)
+		}
 	}
 
 	var resp DriveFileListResponse
@@ -908,6 +1096,9 @@ func (c *Client) listDriveFiles(
 
 	logger.Infof(ctx, "[FeishuDrive] listDriveFiles: folder=%s got %d files, has_more=%v",
 		folderToken, len(resp.Data.Files), resp.Data.HasMore)
+	if folderToken == "" {
+		return resp.Data.Files, "", false, nil
+	}
 	return resp.Data.Files, resp.Data.NextPageToken, resp.Data.HasMore, nil
 }
 

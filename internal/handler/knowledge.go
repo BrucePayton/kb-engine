@@ -2405,6 +2405,7 @@ type UpdateKnowledgeRequest struct {
 	Title *string `json:"title" extensions:"x-agent"`
 	// New summary; omit to keep it, empty clears it.
 	Description    *string         `json:"description" extensions:"x-agent"`
+	EnableStatus   *string         `json:"enable_status"`
 	CustomMetadata json.RawMessage `json:"custom_metadata"`
 }
 
@@ -2452,6 +2453,14 @@ func (h *KnowledgeHandler) UpdateKnowledge(c *gin.Context) {
 	if req.Description != nil {
 		knowledge.Description = *req.Description
 		knowledge.DescriptionSpecified = true
+	}
+	if req.EnableStatus != nil {
+		es := strings.ToLower(strings.TrimSpace(*req.EnableStatus))
+		if es != "enabled" && es != "disabled" {
+			c.Error(errors.NewBadRequestError("enable_status must be 'enabled' or 'disabled'"))
+			return
+		}
+		knowledge.EnableStatus = es
 	}
 
 	if err := h.kgService.UpdateKnowledge(effCtx, &knowledge); err != nil {

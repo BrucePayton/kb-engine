@@ -117,6 +117,9 @@ func (s *chunkService) writableChunkIDs(ctx context.Context, ids []string) ([]st
 // Editing a text chunk may also rewrite its parent and image children. Validate
 // those persisted relationships before saving the first revision.
 func (s *chunkService) validateDocumentChunkRelations(ctx context.Context, chunk *types.Chunk) error {
+	if chunk != nil && chunk.ChunkType == types.ChunkTypeSummary {
+		return nil
+	}
 	parents := []*types.Chunk{chunk}
 	if chunk.ParentChunkID != "" {
 		parent, err := s.chunkRepository.GetChunkByID(ctx, chunk.TenantID, chunk.ParentChunkID)

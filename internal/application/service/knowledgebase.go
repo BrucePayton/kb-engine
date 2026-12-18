@@ -394,6 +394,7 @@ func (s *knowledgeBaseService) ListKnowledgeBases(ctx context.Context) ([]*types
 		})
 		return nil, err
 	}
+	kbs = filterKnowledgeBasesForCaller(ctx, kbs)
 
 	// Query knowledge count and chunk count for each knowledge base
 	for _, kb := range kbs {
