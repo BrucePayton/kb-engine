@@ -79,6 +79,9 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 	}
 	if chatManage.RerankModelID == "" {
 		diag.Outcome = types.RerankOutcomeNoModel
+		langfuse.EnrichTraceFromContext(ctx, map[string]interface{}{
+			"eval.rerank_enabled": false,
+		})
 		pipelineWarn(ctx, "Rerank", "skip", map[string]interface{}{
 			"reason": "empty_model_id",
 		})

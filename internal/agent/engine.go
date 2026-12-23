@@ -418,17 +418,25 @@ func (e *AgentEngine) Execute(
 			"image_count":  imgCount,
 		},
 		Metadata: map[string]interface{}{
-			"session_id":          sessionID,
-			"message_id":          messageID,
-			"max_iterations":      e.config.MaxIterations,
-			"parallel_tool_calls": e.config.ParallelToolCalls,
-			"web_search":          e.config.WebSearchEnabled,
-			"multi_turn":          e.config.MultiTurnEnabled,
-			"knowledge_base_ids":  kbIDs,
-			"allowed_tools":       e.config.AllowedTools,
+			"session_id":           sessionID,
+			"message_id":           messageID,
+			"assistant_message_id": messageID,
+			"qa_mode":              "agent",
+			"max_iterations":       e.config.MaxIterations,
+			"parallel_tool_calls":  e.config.ParallelToolCalls,
+			"web_search":           e.config.WebSearchEnabled,
+			"multi_turn":           e.config.MultiTurnEnabled,
+			"knowledge_base_ids":   kbIDs,
+			"kb_ids":               kbIDs,
+			"allowed_tools":        e.config.AllowedTools,
 		},
 	})
 	ctx = spanCtx
+	langfuse.EnrichTraceFromContext(ctx, map[string]interface{}{
+		"assistant_message_id": messageID,
+		"qa_mode":              "agent",
+		"kb_ids":               kbIDs,
+	})
 
 	// Initialize state
 	state := &types.AgentState{
@@ -508,9 +516,77 @@ func finishAgentSpan(span *langfuse.Span, state *types.AgentState, err error) {
 		return
 	}
 	totalToolCalls := 0
+	failedToolCalls := 0
+	wikiSearchCalls := 0
+	wikiReadCalls := 0
+	repeatedSlugReads := 0
+	readSlugSeen := make(map[string]struct{})
+	var wikiPageIDs []string
+	wikiSeen := make(map[string]struct{})
+	var truncatedSlugs []string
+	truncSeen := make(map[string]struct{})
+	var omittedSlugs []string
+	omitSeen := make(map[string]struct{})
+
+	appendUniqueStr := func(dst *[]string, seen map[string]struct{}, raw interface{}) {
+		switch vals := raw.(type) {
+		case []string:
+			for _, s := range vals {
+				if s != "" {
+					if _, dup := seen[s]; !dup {
+						seen[s] = struct{}{}
+						*dst = append(*dst, s)
+					}
+				}
+			}
+		case []interface{}:
+			for _, elem := range vals {
+				if s, ok := elem.(string); ok && s != "" {
+					if _, dup := seen[s]; !dup {
+						seen[s] = struct{}{}
+						*dst = append(*dst, s)
+					}
+				}
+			}
+		}
+	}
+
 	for _, step := range state.RoundSteps {
 		totalToolCalls += len(step.ToolCalls)
+		for _, tc := range step.ToolCalls {
+			if tc.Result != nil && !tc.Result.Success {
+				failedToolCalls++
+			}
+			switch tc.Name {
+			case "wiki_search":
+				wikiSearchCalls++
+			case "wiki_read_page":
+				wikiReadCalls++
+			}
+			if tc.Result == nil || len(tc.Result.Data) == 0 {
+				continue
+			}
+			appendUniqueStr(&truncatedSlugs, truncSeen, tc.Result.Data["truncated_slugs"])
+			appendUniqueStr(&omittedSlugs, omitSeen, tc.Result.Data["omitted_slugs"])
+			for _, pid := range extractToolDataWikiPageIDs(tc.Result.Data) {
+				if tc.Name == "wiki_read_page" {
+					if _, readDup := readSlugSeen[pid]; readDup {
+						repeatedSlugReads++
+					} else {
+						readSlugSeen[pid] = struct{}{}
+					}
+				}
+				if len(wikiPageIDs) >= langfuse.MaxEvalChunkIDs {
+					continue
+				}
+				if _, dup := wikiSeen[pid]; !dup {
+					wikiSeen[pid] = struct{}{}
+					wikiPageIDs = append(wikiPageIDs, pid)
+				}
+			}
+		}
 	}
+	chunkIDs, knowledgeIDs := langfuse.ExtractOrderedChunkIDs(state.KnowledgeRefs)
 	output := map[string]interface{}{
 		"rounds":           state.CurrentRound,
 		"steps":            len(state.RoundSteps),
@@ -518,13 +594,34 @@ func finishAgentSpan(span *langfuse.Span, state *types.AgentState, err error) {
 		"complete":         state.IsComplete,
 		"final_answer_len": len(state.FinalAnswer),
 		"final_answer":     truncateRunes(state.FinalAnswer, langfuseQueryPreview),
+		"chunk_ids":        chunkIDs,
+		"knowledge_ids":    knowledgeIDs,
 	}
-	span.Finish(output, map[string]interface{}{
-		"rounds":     state.CurrentRound,
-		"steps":      len(state.RoundSteps),
-		"tool_calls": totalToolCalls,
-		"complete":   state.IsComplete,
-	}, err)
+	if len(wikiPageIDs) > 0 {
+		output["wiki_page_ids"] = wikiPageIDs
+	}
+	meta := map[string]interface{}{
+		"rounds":                    state.CurrentRound,
+		"steps":                     len(state.RoundSteps),
+		"tool_calls":                totalToolCalls,
+		"complete":                  state.IsComplete,
+		"eval.agent_iterations":     state.CurrentRound,
+		"eval.tool_calls_total":     totalToolCalls,
+		"eval.tool_calls_failed":    failedToolCalls,
+		"eval.wiki_search_calls":    wikiSearchCalls,
+		"eval.wiki_read_calls":      wikiReadCalls,
+		"eval.repeated_slug_reads":  repeatedSlugReads,
+		"eval.qa_prompt_tokens":     state.TurnUsage.PromptTokens,
+		"eval.qa_completion_tokens": state.TurnUsage.CompletionTokens,
+		"eval.qa_reasoning_tokens":  state.TurnUsage.ReasoningTokens,
+	}
+	if len(truncatedSlugs) > 0 {
+		meta["eval.wiki_truncated_slugs"] = truncatedSlugs
+	}
+	if len(omittedSlugs) > 0 {
+		meta["eval.wiki_omitted_slugs"] = omittedSlugs
+	}
+	span.Finish(output, meta, err)
 }
 
 // truncateRunes caps s to n runes and appends "…" when truncated. Identical

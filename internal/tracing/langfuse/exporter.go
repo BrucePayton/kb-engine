@@ -59,6 +59,9 @@ func newExporter(ctx context.Context, cfg Config) (sdktrace.SpanExporter, error)
 			"x-langfuse-sdk-version":       langfuseScopeVersion,
 		}),
 	}
+	if cfg.HTTPClient != nil {
+		opts = append(opts, otlptracehttp.WithHTTPClient(cfg.HTTPClient))
+	}
 	if cfg.RequestTimeout > 0 {
 		opts = append(opts, otlptracehttp.WithTimeout(cfg.RequestTimeout))
 	}

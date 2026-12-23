@@ -392,6 +392,12 @@ func (h *Handler) handleAgentEventsForSSE(
 
 	log.Infof("Starting pull-based SSE streaming for session=%s, message=%s", sessionID, assistantMessageID)
 
+	// Fallback root-trace output for streams that end (disconnect / stop)
+	// before async persistence records the authoritative one. nil (no-op)
+	// when Langfuse is not recording this request.
+	traceOut := newSSETraceOutputAccumulator(ctx)
+	defer traceOut.flush(ctx)
+
 	for {
 		select {
 		case <-c.Request.Context().Done():
@@ -470,6 +476,7 @@ func (h *Handler) handleAgentEventsForSSE(
 					return
 				}
 
+				traceOut.observe(evt)
 				emitStreamEvent(ctx, c, evt, requestID, resourceRewriter)
 				if isFinalPersistenceError(evt) {
 					return
@@ -503,7 +510,8 @@ func (h *Handler) handleAgentEventsForSSE(
 							}
 							if len(events) > 0 {
 								for _, evt := range events {
-									emitStreamEvent(ctx, c, evt, requestID, resourceRewriter)
+									traceOut.observe(evt)
+				emitStreamEvent(ctx, c, evt, requestID, resourceRewriter)
 									// If we got the title, we can exit
 									if evt.Type == types.ResponseTypeSessionTitle {
 										log.Infof("Title event received: %s", evt.Content)

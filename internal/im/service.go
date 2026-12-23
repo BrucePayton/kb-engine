@@ -2019,7 +2019,7 @@ func (s *Service) executeQARequest(req *qaRequest) {
 	}
 
 	// Non-streaming fallback: collect full answer then send.
-	answer, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, kbIDs, attachments, imageURLs, req.userKey, req.msg.Quote)
+	answer, err := s.runQA(withIMTracePlatform(ctx, req.msg.Platform), req.session, req.msg.Content, req.agent, kbIDs, attachments, imageURLs, req.userKey, req.msg.Quote)
 	if err != nil {
 		logger.Errorf(ctx, "[IM] QA failed: %v, sending fallback reply", err)
 		answer = imQAFailureReply(err)
@@ -2066,7 +2066,7 @@ func (s *Service) handleMessageFullOutput(
 	}
 
 	answer, qaErr := s.runQA(
-		ctx, session, msg.Content, customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote,
+		withIMTracePlatform(ctx, msg.Platform), session, msg.Content, customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote,
 	)
 	if qaErr != nil {
 		logger.Errorf(ctx, "[IM] Full-output QA failed: %v, sending fallback reply", qaErr)
@@ -2795,18 +2795,30 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 
 	// Determine whether to use agent mode (already set above for event handlers).
 	requestID := uuid.New().String()
+	qaCtx, finishIMTrace := startIMQATrace(qaCtx, session, msg.Content, requestID, msg.Platform, useAgent, kbIDs, customAgent)
+	var traceUserMsgID, traceAssistantMsgID, traceAnswer string
+	var traceRefs types.References
+	var traceIsFallback bool
+	var traceTurnErr error
+	defer func() {
+		finishIMTrace(traceUserMsgID, traceAssistantMsgID, traceAnswer, traceRefs, traceIsFallback, traceTurnErr)
+	}()
 
 	// Create user message
 	userMsg, err := s.messageService.CreateMessage(qaCtx, createIMUserMessagePayload(session.ID, msg.Content, requestID, attachments))
 	if err != nil {
+		traceTurnErr = err
 		return fmt.Errorf("create user message: %w", err)
 	}
+	traceUserMsgID = userMsg.ID
 
 	// Create placeholder assistant message
-	assistantMsg, err = s.messageService.CreateMessage(qaCtx, createIMAssistantMessagePayload(session.ID, requestID))
+	assistantMsg, err = s.messageService.CreateMessage(qaCtx, createIMTracedAssistantMessagePayload(qaCtx, session.ID, requestID))
 	if err != nil {
+		traceTurnErr = err
 		return fmt.Errorf("create assistant message: %w", err)
 	}
+	traceAssistantMsgID = assistantMsg.ID
 
 	// Register inflight mapping so cross-instance /stop can find this request
 	// and write a stop event to StreamManager.
@@ -2957,6 +2969,10 @@ loop:
 
 	assistantMsg.Content = answer
 	assistantMsg.IsCompleted = true
+	traceAnswer = answer
+	traceRefs = assistantMsg.KnowledgeReferences
+	traceIsFallback = assistantMsg.IsFallback
+	traceTurnErr = finalErr
 	if err := s.messageService.UpdateMessage(outCtx, assistantMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 	}
@@ -2970,7 +2986,7 @@ loop:
 
 // fallbackNonStream is used when streaming initialization fails.
 func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, adapter Adapter, userKey string, tenant *types.Tenant) error {
-	answer, err := s.runQA(ctx, session, msg.Content, customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote)
+	answer, err := s.runQA(withIMTracePlatform(ctx, msg.Platform), session, msg.Content, customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote)
 	if err != nil {
 		logger.Errorf(ctx, "[IM] QA fallback failed: %v", err)
 		answer = imQAFailureReply(err)
@@ -3055,18 +3071,30 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 
 	// Generate a shared RequestID to pair user and assistant messages for history
 	requestID := uuid.New().String()
+	ctx, finishIMTrace := startIMQATrace(ctx, session, query, requestID, "", useAgent, kbIDs, customAgent)
+	var traceUserMsgID, traceAssistantMsgID, traceAnswer string
+	var traceRefs types.References
+	var traceIsFallback bool
+	var traceTurnErr error
+	defer func() {
+		finishIMTrace(traceUserMsgID, traceAssistantMsgID, traceAnswer, traceRefs, traceIsFallback, traceTurnErr)
+	}()
 
 	// Create user message so it appears in conversation history
 	userMsg, err := s.messageService.CreateMessage(ctx, createIMUserMessagePayload(session.ID, query, requestID, attachments))
 	if err != nil {
+		traceTurnErr = err
 		return "", fmt.Errorf("create user message: %w", err)
 	}
+	traceUserMsgID = userMsg.ID
 
 	// Create a placeholder assistant message
-	assistantMsg, err := s.messageService.CreateMessage(ctx, createIMAssistantMessagePayload(session.ID, requestID))
+	assistantMsg, err := s.messageService.CreateMessage(ctx, createIMTracedAssistantMessagePayload(ctx, session.ID, requestID))
 	if err != nil {
+		traceTurnErr = err
 		return "", fmt.Errorf("create assistant message: %w", err)
 	}
+	traceAssistantMsgID = assistantMsg.ID
 
 	eventBus.On(event.EventAgentReferences, func(ctx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentReferencesData)
@@ -3147,11 +3175,13 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		// Mark assistant message as completed to avoid dangling incomplete records
 		assistantMsg.Content = imCancelledFallback
 		assistantMsg.IsCompleted = true
+		traceAnswer = imCancelledFallback
+		traceTurnErr = fmt.Errorf("QA cancelled: %w", ctx.Err())
 		// Use a fresh context since the original is cancelled
 		if updateErr := s.messageService.UpdateMessage(context.WithoutCancel(ctx), assistantMsg); updateErr != nil {
 			logger.Warnf(ctx, "[IM] Failed to update cancelled assistant message: %v", updateErr)
 		}
-		return "", fmt.Errorf("QA cancelled: %w", ctx.Err())
+		return "", traceTurnErr
 	}
 
 	answerMu.Lock()
@@ -3161,6 +3191,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	answerMu.Unlock()
 
 	if answer == "" && qaError != nil {
+		traceTurnErr = qaError
 		return "", qaError
 	}
 	if answer == "" {
@@ -3173,6 +3204,10 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	// Update assistant message with the full answer (including citation tags for web rendering).
 	assistantMsg.Content = answer
 	assistantMsg.IsCompleted = true
+	traceAnswer = answer
+	traceRefs = assistantMsg.KnowledgeReferences
+	traceIsFallback = assistantMsg.IsFallback
+	traceTurnErr = qaError
 	if err := s.messageService.UpdateMessage(ctx, assistantMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 	}

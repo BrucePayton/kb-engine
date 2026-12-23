@@ -7,7 +7,13 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-const defaultHitPreviewLimit = 25
+const (
+	defaultHitPreviewLimit = 25
+	// MaxEvalChunkIDs bounds the ordered chunk_ids array emitted on retrieval
+	// and rerank spans (Contract v1.0) so kb-engine-eval can reconstruct full
+	// prompt context via read-only context-batch without inflating trace text.
+	MaxEvalChunkIDs = 200
+)
 
 // TruncateRunes shortens s to at most maxRunes runes for trace payloads.
 func TruncateRunes(s string, maxRunes int) string {
@@ -28,6 +34,8 @@ func SummarizeRetrieveOutput(results []*types.RetrieveResult) map[string]interfa
 		"vector_hits":           0,
 		"keyword_hits":          0,
 		"group_count":           len(results),
+		"chunk_ids":             []string{},
+		"knowledge_ids":         []string{},
 		"by_retriever":          []map[string]interface{}{},
 		"top_hits":              []map[string]interface{}{},
 		"top_hits_by_retriever": []map[string]interface{}{},
@@ -38,6 +46,7 @@ func SummarizeRetrieveOutput(results []*types.RetrieveResult) map[string]interfa
 	}
 
 	byRetriever := make([]map[string]interface{}, 0, len(results))
+	var ranked []*types.IndexWithScore
 	for _, rr := range results {
 		if rr == nil {
 			continue
@@ -54,7 +63,25 @@ func SummarizeRetrieveOutput(results []*types.RetrieveResult) map[string]interfa
 			"retriever": string(rr.RetrieverType),
 			"count":     count,
 		})
+		for _, item := range rr.Results {
+			if item != nil {
+				ranked = append(ranked, item)
+			}
+		}
 	}
+	// Evaluation consumes score-ranked IDs. The UI preview keeps its
+	// round-robin strategy to represent every retriever.
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].Score != ranked[j].Score {
+			return ranked[i].Score > ranked[j].Score
+		}
+		return ranked[i].ChunkID < ranked[j].ChunkID
+	})
+	chunkIDs, knowledgeIDs := collectOrderedIDs(len(ranked), func(i int) (string, string) {
+		return ranked[i].ChunkID, ranked[i].KnowledgeID
+	})
+	out["chunk_ids"] = chunkIDs
+	out["knowledge_ids"] = knowledgeIDs
 	out["by_retriever"] = byRetriever
 	topHits, topHitsByRetriever := summarizeRetrieveHits(results, defaultHitPreviewLimit)
 	out["top_hits"] = topHits
@@ -62,14 +89,52 @@ func SummarizeRetrieveOutput(results []*types.RetrieveResult) map[string]interfa
 	return out
 }
 
-// SummarizeSearchResults builds a compact ranked preview for rerank spans.
+// ExtractOrderedChunkIDs returns deduplicated ordered chunk_ids and
+// knowledge_ids from a slice of SearchResult (bounded by MaxEvalChunkIDs).
+func ExtractOrderedChunkIDs(results []*types.SearchResult) ([]string, []string) {
+	return collectOrderedIDs(len(results), func(i int) (string, string) {
+		if result := results[i]; result != nil {
+			return result.ID, result.KnowledgeID
+		}
+		return "", ""
+	})
+}
+
+func collectOrderedIDs(count int, idsAt func(int) (chunkID, knowledgeID string)) ([]string, []string) {
+	capacity := minInt(MaxEvalChunkIDs, count)
+	chunkIDs := make([]string, 0, capacity)
+	knowledgeIDs := make([]string, 0, capacity)
+	chunkSeen := make(map[string]struct{}, capacity)
+	knowledgeSeen := make(map[string]struct{}, capacity)
+	for i := 0; i < count; i++ {
+		chunkID, knowledgeID := idsAt(i)
+		if chunkID != "" && len(chunkIDs) < MaxEvalChunkIDs {
+			if _, ok := chunkSeen[chunkID]; !ok {
+				chunkSeen[chunkID] = struct{}{}
+				chunkIDs = append(chunkIDs, chunkID)
+			}
+		}
+		if knowledgeID != "" && len(knowledgeIDs) < MaxEvalChunkIDs {
+			if _, ok := knowledgeSeen[knowledgeID]; !ok {
+				knowledgeSeen[knowledgeID] = struct{}{}
+				knowledgeIDs = append(knowledgeIDs, knowledgeID)
+			}
+		}
+	}
+	return chunkIDs, knowledgeIDs
+}
+
+// SummarizeSearchResults builds a compact ranked preview for rerank spans while
+// exposing full ordered chunk_ids (up to MaxEvalChunkIDs) for evaluation fetch.
 func SummarizeSearchResults(results []*types.SearchResult, limit int) map[string]interface{} {
 	if limit <= 0 {
 		limit = defaultHitPreviewLimit
 	}
 	out := map[string]interface{}{
-		"count":    len(results),
-		"top_hits": []map[string]interface{}{},
+		"count":         len(results),
+		"chunk_ids":     []string{},
+		"knowledge_ids": []string{},
+		"top_hits":      []map[string]interface{}{},
 	}
 	if len(results) == 0 {
 		return out
@@ -82,6 +147,10 @@ func SummarizeSearchResults(results []*types.SearchResult, limit int) map[string
 		}
 		return sorted[i].ID < sorted[j].ID
 	})
+
+	chunkIDs, knowledgeIDs := ExtractOrderedChunkIDs(sorted)
+	out["chunk_ids"] = chunkIDs
+	out["knowledge_ids"] = knowledgeIDs
 
 	hits := make([]map[string]interface{}, 0, minInt(limit, len(sorted)))
 	for i, sr := range sorted {
@@ -181,12 +250,6 @@ type retrieveHitRef struct {
 	hit       *types.IndexWithScore
 }
 
-// summarizeRetrieveHits keeps the raw retrieve trace useful when score
-// scales differ between retrievers. Vector similarity and BM25 scores are
-// not directly comparable, so a global score sort can hide one retriever
-// completely. The flat top_hits list is therefore selected round-robin from
-// each retriever group, while top_hits_by_retriever preserves each group's
-// own score ordering for detailed inspection.
 func summarizeRetrieveHits(
 	results []*types.RetrieveResult,
 	limit int,

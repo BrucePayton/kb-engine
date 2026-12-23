@@ -5,16 +5,16 @@ import (
 )
 
 // TokenUsage captures the input/output/total token counts reported by the
-// underlying model, in Langfuse's canonical schema. Set as the value of the
-// langfuse.observation.usage_details span attribute (JSON-serialized).
+// underlying model, in Langfuse's additive usage_details schema.
 type TokenUsage struct {
-	Input      int    `json:"input,omitempty"`
-	Output     int    `json:"output,omitempty"`
-	Total      int    `json:"total,omitempty"`
-	CacheRead  int    `json:"cache_read_input_tokens,omitempty"`
-	CacheWrite int    `json:"cache_creation_input_tokens,omitempty"`
-	CacheMiss  int    `json:"cache_miss_input_tokens,omitempty"`
-	Unit       string `json:"unit,omitempty"`
+	Input           int    `json:"input,omitempty"`
+	Output          int    `json:"output,omitempty"`
+	Total           int    `json:"total,omitempty"`
+	CacheRead       int    `json:"cache_read_input_tokens,omitempty"`
+	CacheWrite      int    `json:"cache_creation_input_tokens,omitempty"`
+	CacheMiss       int    `json:"cache_miss_input_tokens,omitempty"`
+	OutputReasoning int    `json:"output_reasoning,omitempty"`
+	Unit            string `json:"unit,omitempty"`
 }
 
 // Langfuse / OpenTelemetry semantic-convention attribute keys mirrored from
@@ -30,6 +30,8 @@ const (
 	attrObsModelParams     = "langfuse.observation.model.parameters"
 	attrObsUsageDetails    = "langfuse.observation.usage_details"
 	attrObsCompletionStart = "langfuse.observation.completion_start_time"
+	attrObsPromptName      = "langfuse.observation.prompt.name"
+	attrObsPromptVersion   = "langfuse.observation.prompt.version"
 	attrTraceName          = "langfuse.trace.name"
 	attrTraceInput         = "langfuse.trace.input"
 	attrTraceOutput        = "langfuse.trace.output"

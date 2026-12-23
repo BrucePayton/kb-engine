@@ -135,9 +135,15 @@ func finishToolSpan(span *langfuse.Span, tc types.ToolCall, execErr error, durat
 		}
 		if len(tc.Result.Data) > 0 {
 			// Data is structured but can be arbitrarily large (e.g. full
-			// search-result payloads). Only report key shape so Langfuse
-			// users see what was surfaced without blowing up trace size.
+			// search-result payloads). Only report key shape plus lightweight
+			// ordered chunk_ids / wiki_page_ids (Contract v1.0) without blowing up trace size.
 			output["data_keys"] = dataKeys(tc.Result.Data)
+			if chunkIDs := extractToolDataChunkIDs(tc.Result.Data); len(chunkIDs) > 0 {
+				output["chunk_ids"] = chunkIDs
+			}
+			if wikiPageIDs := extractToolDataWikiPageIDs(tc.Result.Data); len(wikiPageIDs) > 0 {
+				output["wiki_page_ids"] = wikiPageIDs
+			}
 		}
 		if len(tc.Result.Images) > 0 {
 			output["image_count"] = len(tc.Result.Images)
@@ -172,6 +178,123 @@ func dataKeys(data map[string]interface{}) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func extractToolDataChunkIDs(data map[string]interface{}) []string {
+	for _, key := range []string{"results", "chunks", "search_results"} {
+		raw, ok := data[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch items := raw.(type) {
+		case []*types.SearchResult:
+			ids, _ := langfuse.ExtractOrderedChunkIDs(items)
+			if len(ids) > 0 {
+				return ids
+			}
+		case []map[string]interface{}:
+			out := make([]string, 0, len(items))
+			seen := make(map[string]struct{}, len(items))
+			for _, m := range items {
+				cid, _ := m["chunk_id"].(string)
+				if cid == "" {
+					cid, _ = m["id"].(string)
+				}
+				if cid != "" && len(out) < langfuse.MaxEvalChunkIDs {
+					if _, dup := seen[cid]; !dup {
+						seen[cid] = struct{}{}
+						out = append(out, cid)
+					}
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		case []interface{}:
+			out := make([]string, 0, len(items))
+			seen := make(map[string]struct{}, len(items))
+			for _, elem := range items {
+				m, ok := elem.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				cid, _ := m["chunk_id"].(string)
+				if cid == "" {
+					cid, _ = m["id"].(string)
+				}
+				if cid != "" && len(out) < langfuse.MaxEvalChunkIDs {
+					if _, dup := seen[cid]; !dup {
+						seen[cid] = struct{}{}
+						out = append(out, cid)
+					}
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		}
+	}
+	return nil
+}
+
+// extractToolDataWikiPageIDs extracts deduplicated ordered wiki_page_ids from
+// wiki_read_page ("pages") and wiki_search ("results") tool payloads so
+// kb-engine-eval can reconstruct Wiki QA contexts via read-only context-batch.
+func extractToolDataWikiPageIDs(data map[string]interface{}) []string {
+	if len(data) == 0 {
+		return nil
+	}
+	out := make([]string, 0, 8)
+	seen := make(map[string]struct{}, 8)
+	appendID := func(pid string) {
+		if pid == "" || len(out) >= langfuse.MaxEvalChunkIDs {
+			return
+		}
+		if _, dup := seen[pid]; !dup {
+			seen[pid] = struct{}{}
+			out = append(out, pid)
+		}
+	}
+	if direct, ok := data["wiki_page_ids"]; ok {
+		switch ids := direct.(type) {
+		case []string:
+			for _, id := range ids {
+				appendID(id)
+			}
+		case []interface{}:
+			for _, elem := range ids {
+				if id, ok := elem.(string); ok {
+					appendID(id)
+				}
+			}
+		}
+	}
+	for _, key := range []string{"pages", "results", "wiki_pages"} {
+		raw, ok := data[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch items := raw.(type) {
+		case []map[string]interface{}:
+			for _, m := range items {
+				if pid, _ := m["wiki_page_id"].(string); pid != "" {
+					appendID(pid)
+				}
+			}
+		case []interface{}:
+			for _, elem := range items {
+				if m, ok := elem.(map[string]interface{}); ok {
+					if pid, _ := m["wiki_page_id"].(string); pid != "" {
+						appendID(pid)
+					}
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // toolDisplayNames maps internal tool names to user-friendly display labels.

@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 	"go.uber.org/dig"
+	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/application/service"
@@ -32,6 +34,7 @@ type RouterParams struct {
 	dig.In
 
 	Config                       *config.Config
+	DB                           *gorm.DB `optional:"true"`
 	FileService                  interfaces.FileService
 	UserService                  interfaces.UserService
 	KBService                    interfaces.KnowledgeBaseService
@@ -212,6 +215,12 @@ func NewRouter(params RouterParams) *gin.Engine {
 	r.POST("/api/v1/local-browser/extension/authorize", params.SessionHandler.BrowserSkillAuthorize)
 	r.POST("/api/v1/local-browser/internal", params.SessionHandler.BrowserSkillInternal)
 
+	// Internal evaluation endpoints, including prompt cache invalidation (Contract v1.0).
+	// Mounted BEFORE Auth and Langfuse GinMiddleware so they strictly bypass
+	// user JWT/RBAC lookups and emit zero OTel spans; auto-disabled (404)
+	// when EVAL_INTERNAL_TOKEN is unset or shorter than 32 characters.
+	registerEvalRoutes(r, handler.NewEvalContextHandlerFromEnv(params.DB))
+
 	// 认证中间件
 	r.Use(middleware.Auth(params.TenantService, params.UserService, params.TenantMemberService, params.TenantAPIKeyService, params.Config))
 
@@ -381,4 +390,32 @@ func trustedProxies() []string {
 		}
 	}
 	return proxies
+}
+
+func registerEvalRoutes(r *gin.Engine, evalHandler *handler.EvalContextHandler) {
+	const (
+		evalPrefix            = "/api/v1/internal/eval"
+		contextBatchPath      = "/api/v1/internal/eval/context-batch"
+		feedbackEventsPath    = "/api/v1/internal/eval/feedback-events"
+		catalogPath           = "/api/v1/internal/eval/catalog"
+		sampleUnitsPath       = "/api/v1/internal/eval/kb-sample-units"
+		invalidatePromptsPath = "/api/v1/internal/eval/prompts/invalidate"
+	)
+	if evalHandler.Enabled() {
+		r.POST(contextBatchPath, evalHandler.GetContextBatch)
+		r.GET(feedbackEventsPath, evalHandler.GetFeedbackEvents)
+		r.GET(catalogPath, evalHandler.GetCatalog)
+		r.POST(sampleUnitsPath, evalHandler.GetKBSampleUnits)
+		r.POST(invalidatePromptsPath, evalHandler.InvalidatePrompts)
+		return
+	}
+	// Gin runs global authentication even for unmatched routes. Preserve the
+	// disabled internal eval routes' 404 before a bearer token reaches JWT validation.
+	r.Use(func(c *gin.Context) {
+		if c.FullPath() == "" && (c.Request.URL.Path == evalPrefix || strings.HasPrefix(c.Request.URL.Path, evalPrefix+"/")) {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.Next()
+	})
 }

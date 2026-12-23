@@ -1,11 +1,21 @@
 package agent
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestBuildToolSpanInputKeepsModelAndResolvedArguments(t *testing.T) {
@@ -155,4 +165,131 @@ func TestTruncateRunesEngine(t *testing.T) {
 	if got := truncateRunes("", 10); got != "" {
 		t.Fatalf("truncateRunes empty = %q; want empty", got)
 	}
+}
+
+func TestExtractToolDataChunkIDs_PreservesOrderAndDeduplicates(t *testing.T) {
+	t.Run("search_results", func(t *testing.T) {
+		data := map[string]interface{}{
+			"results": nil,
+			"search_results": []*types.SearchResult{
+				{ID: "z", Score: 0.2}, nil, {ID: "a", Score: 0.9}, {ID: "z"}, {},
+			},
+		}
+		require.Equal(t, []string{"z", "a"}, extractToolDataChunkIDs(data))
+	})
+	t.Run("map_slice", func(t *testing.T) {
+		data := map[string]interface{}{
+			"chunks": []map[string]interface{}{
+				{"chunk_id": "z", "id": "ignored"},
+				nil,
+				{"id": "a"},
+				{"chunk_id": "z"},
+				{"chunk_id": 5},
+				{"id": "m"},
+			},
+		}
+		require.Equal(t, []string{"z", "a", "m"}, extractToolDataChunkIDs(data))
+	})
+}
+
+func TestFinishAgentSpan_ExportsOrderedKnowledgeRefs(t *testing.T) {
+	t.Run("eight output keys", func(t *testing.T) { testAgentSpanExport(t, false) })
+	t.Run("wiki read metrics", func(t *testing.T) { testAgentSpanExport(t, true) })
+}
+
+type spanExportTransport http.HandlerFunc
+
+func (serve spanExportTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	recorder := httptest.NewRecorder()
+	serve(recorder, r)
+	return recorder.Result(), nil
+}
+
+func testAgentSpanExport(t *testing.T, wiki bool) {
+	var mu sync.Mutex
+	var outputs, metadata []string
+	transport := spanExportTransport(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		var batch collector.ExportTraceServiceRequest
+		if err != nil || proto.Unmarshal(body, &batch) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, resource := range batch.ResourceSpans {
+			for _, scope := range resource.ScopeSpans {
+				for _, span := range scope.Spans {
+					if span.Name != "agent.execute" {
+						continue
+					}
+					for _, attr := range span.Attributes {
+						if attr.Key == "langfuse.observation.output" {
+							outputs = append(outputs, attr.Value.GetStringValue())
+						} else if attr.Key == "langfuse.observation.metadata" {
+							metadata = append(metadata, attr.Value.GetStringValue())
+						}
+					}
+				}
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	manager, err := langfuse.Init(langfuse.Config{
+		Enabled: true, Host: "http://collector.test", HTTPClient: &http.Client{Transport: transport}, PublicKey: "fixture-public", SecretKey: "fixture-secret",
+		FlushAt: 8, FlushInterval: time.Hour, QueueSize: 16, RequestTimeout: time.Second, SampleRate: 1,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, manager.Shutdown(context.Background())) })
+	ctx := langfuse.WithBatchExport(context.Background())
+	ctx, root := manager.StartTrace(ctx, langfuse.TraceOptions{Name: "agent-turn"})
+	_, span := manager.StartChildSpan(ctx, langfuse.SpanOptions{Name: "agent.execute"})
+	state := &types.AgentState{
+		CurrentRound: 2,
+		RoundSteps:   []types.AgentStep{{ToolCalls: []types.ToolCall{{Name: "search"}}}},
+		KnowledgeRefs: []*types.SearchResult{
+			{ID: "chunk-z", KnowledgeID: "doc-z", Score: 0.1},
+			nil,
+			{ID: "chunk-a", KnowledgeID: "doc-a", Score: 0.9},
+			{ID: "chunk-z", KnowledgeID: "doc-z"},
+			{ID: "chunk-m", KnowledgeID: "doc-z"},
+		},
+		IsComplete:  true,
+		FinalAnswer: "Answer",
+	}
+	if wiki {
+		read := func(truncated any) types.ToolCall {
+			return types.ToolCall{Name: "wiki_read_page", Result: &types.ToolResult{Success: true, Data: map[string]any{
+				"pages":           []any{map[string]any{"wiki_page_id": "id-a", "slug": "a"}, map[string]any{"wiki_page_id": "id-b", "slug": "b"}},
+				"truncated_slugs": truncated,
+			}}}
+		}
+		state.RoundSteps = []types.AgentStep{
+			{ToolCalls: []types.ToolCall{{Name: "wiki_search", Result: &types.ToolResult{Success: true, Data: map[string]any{"wiki_page_ids": []string{"id-a"}}}}, read([]string{"b", "b"})}},
+			{ToolCalls: []types.ToolCall{read([]any{"a", "b", ""}), {Name: "wiki_read_page", Result: &types.ToolResult{Success: false}}}},
+		}
+		state.TurnUsage = types.TokenUsage{PromptTokens: 23, CompletionTokens: 7, ReasoningTokens: 3}
+	}
+	finishAgentSpan(span, state, nil)
+	root.Finish(nil, nil)
+	flushCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, manager.ForceFlush(flushCtx))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, outputs, 1)
+	require.Len(t, metadata, 1)
+	if wiki {
+		require.JSONEq(t, `{"rounds":2,"steps":2,"tool_calls":4,"complete":true,"final_answer_len":6,"final_answer":"Answer",
+ "chunk_ids":["chunk-z","chunk-a","chunk-m"],"knowledge_ids":["doc-z","doc-a"],"wiki_page_ids":["id-a","id-b"]}`, outputs[0])
+		require.JSONEq(t, `{"rounds":2,"steps":2,"tool_calls":4,"complete":true,
+ "eval.agent_iterations":2,"eval.tool_calls_total":4,"eval.tool_calls_failed":1,"eval.wiki_search_calls":1,"eval.wiki_read_calls":3,
+ "eval.repeated_slug_reads":2,"eval.wiki_truncated_slugs":["b","a"],"eval.qa_prompt_tokens":23,"eval.qa_completion_tokens":7,"eval.qa_reasoning_tokens":3}`, metadata[0])
+		return
+	}
+	require.JSONEq(t, `{
+		"rounds":2,"steps":1,"tool_calls":1,"complete":true,"final_answer_len":6,"final_answer":"Answer",
+		"chunk_ids":["chunk-z","chunk-a","chunk-m"],"knowledge_ids":["doc-z","doc-a"]
+	}`, outputs[0])
 }

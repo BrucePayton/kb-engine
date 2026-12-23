@@ -239,6 +239,13 @@ type PipelineState struct {
 	// DataAnalysisFailure is non-nil when DATA_ANALYSIS attempted to load or
 	// query a tabular document and failed.
 	DataAnalysisFailure *DataAnalysisFailure `json:"-"`
+
+	// V3.0 atomic evaluation factors (transient runtime-only, zero DB impact).
+	PreBoostChunkIDs   []string `json:"-"`
+	WikiBoostApplied   bool     `json:"-"`
+	WikiDisplacedCount int      `json:"-"`
+	FAQDirectLocked    bool     `json:"-"`
+	GuidanceChars      int      `json:"-"`
 }
 
 // PipelineContext holds runtime context for the current pipeline execution.

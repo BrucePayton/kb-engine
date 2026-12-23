@@ -17,6 +17,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/models/rerank"
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
+	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
@@ -101,9 +102,35 @@ func (s *sessionService) AgentQA(
 	req.CustomAgent.EnsureDefaults()
 
 	// Build AgentConfig from custom agent and tenant info
+	rawCustomAgent := req.CustomAgent
 	agentConfig, err := s.buildAgentConfig(ctx, req, tenantInfo, agentTenantID)
 	if err != nil {
 		return err
+	}
+	if req.EvalPromptRef == nil {
+		prodPrompt := resolveLangfuseProductionAgentPrompts(ctx, req.CustomAgent)
+		if prodPrompt.agent != req.CustomAgent && prodPrompt.agent != nil {
+			reqCopy := *req
+			reqCopy.CustomAgent = prodPrompt.agent
+			req = &reqCopy
+			agentConfig.SystemPrompt = prodPrompt.agent.Config.SystemPrompt
+			agentConfig.UseCustomSystemPrompt = agentConfig.SystemPrompt != ""
+		}
+		if len(prodPrompt.traceMeta) > 0 {
+			langfuse.EnrichTraceFromContext(ctx, prodPrompt.traceMeta)
+		}
+	} else {
+		resolvedPrompt, err := resolveCIEvalPromptOverride(ctx, req.EvalPromptRef)
+		if err != nil {
+			return err
+		}
+		agentConfig.UseCustomSystemPrompt = true
+		agentConfig.SystemPrompt = resolvedPrompt.Content
+		enrichCIEvalPromptTrace(ctx, resolvedPrompt)
+	}
+	if req.EvalRetrievalOverride != nil && req.EvalRetrievalOverride.RerankThreshold != nil {
+		thresh := *req.EvalRetrievalOverride.RerankThreshold
+		agentConfig.RerankThreshold = &thresh
 	}
 	if delegated, err := delegatedConfigFromBinding(ctx); err != nil {
 		return err
@@ -172,7 +199,10 @@ func (s *sessionService) AgentQA(
 	// actually run. A disabled KB scope makes all KB tools ineffective, so it
 	// must not force users to configure an otherwise-unused rerank model.
 	var rerankModel rerank.Reranker
-	if agentRequiresRerankModel(req.CustomAgent) {
+	rerankDisabledByEval := req.EvalRetrievalOverride != nil &&
+		req.EvalRetrievalOverride.RerankEnabled != nil &&
+		!*req.EvalRetrievalOverride.RerankEnabled
+	if !rerankDisabledByEval && agentRequiresRerankModel(req.CustomAgent) {
 		// Rerank model is resolved purely from the agent config now.
 		// We used to fall back to ConversationConfig.RerankModelID at
 		// the tenant level, but that path encouraged "leave rerank
@@ -411,6 +441,9 @@ func (s *sessionService) AgentQA(
 	// Scope envelopes (runtime_context / must_use) are injected per LLM call inside
 	// the agent engine only; we intentionally do not persist them on user messages
 	// so multi-turn history stays clean and is not skewed by stale @mention scope.
+	langfuse.EnrichTraceFromContext(ctx, map[string]interface{}{
+		"eval.prompt_components": buildEvalPromptComponents(rawCustomAgent, req.CustomAgent, ""),
+	})
 
 	// Execute agent with streaming (asynchronously)
 	// Events will be emitted to EventBus and handled by the Handler layer
@@ -554,6 +587,10 @@ func (s *sessionService) buildAgentConfig(
 		ParallelToolCalls: true,
 	}
 	applyRequestReasoningEffort(req.ReasoningEffort, &agentConfig.Thinking, &agentConfig.ReasoningEffort)
+	if customAgent.Config.RerankThreshold > 0 {
+		rerankThreshold := customAgent.Config.RerankThreshold
+		agentConfig.RerankThreshold = &rerankThreshold
+	}
 	// An unset MCP mode means "all" at runtime, but the share scope and the
 	// agent UI both present it as none. A shared run must not hand receivers
 	// every MCP service (with the owner's credentials) that its owner believes

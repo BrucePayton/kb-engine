@@ -79,6 +79,28 @@ func (p *PluginWikiBoost) OnEvent(
 		return nil
 	}
 
+	// Snapshot pre-boost ordering & top-K non-wiki chunks for V3.0 displacement attribution.
+	topK := chatManage.RerankTopK
+	if topK <= 0 || topK > len(chatManage.RerankResult) {
+		topK = len(chatManage.RerankResult)
+	}
+	preBoostIDs := make([]string, 0, min(len(chatManage.RerankResult), 64))
+	preSeen := make(map[string]struct{}, len(chatManage.RerankResult))
+	preTopNonWiki := make(map[string]struct{}, topK)
+	for idx, r := range chatManage.RerankResult {
+		if r == nil || r.ID == "" {
+			continue
+		}
+		if _, dup := preSeen[r.ID]; !dup && len(preBoostIDs) < 64 {
+			preSeen[r.ID] = struct{}{}
+			preBoostIDs = append(preBoostIDs, r.ID)
+		}
+		if idx < topK && r.ChunkType != types.ChunkTypeWikiPage {
+			preTopNonWiki[r.ID] = struct{}{}
+		}
+	}
+	chatManage.PreBoostChunkIDs = preBoostIDs
+
 	// Boost wiki page chunks in RerankResult
 	boostedCount := 0
 	for i := range chatManage.RerankResult {
@@ -89,11 +111,25 @@ func (p *PluginWikiBoost) OnEvent(
 	}
 
 	if boostedCount > 0 {
+		chatManage.WikiBoostApplied = true
 		logger.Infof(ctx, "WikiBoost: boosted %d wiki page chunks by %.1fx", boostedCount, wikiBoostFactor)
 		// Re-sort by score after boosting; stable sort preserves ordering for ties.
 		sort.SliceStable(chatManage.RerankResult, func(i, j int) bool {
 			return chatManage.RerankResult[i].Score > chatManage.RerankResult[j].Score
 		})
+		postTopSet := make(map[string]struct{}, topK)
+		for idx := 0; idx < topK && idx < len(chatManage.RerankResult); idx++ {
+			if r := chatManage.RerankResult[idx]; r != nil && r.ID != "" {
+				postTopSet[r.ID] = struct{}{}
+			}
+		}
+		displaced := 0
+		for cid := range preTopNonWiki {
+			if _, survived := postTopSet[cid]; !survived {
+				displaced++
+			}
+		}
+		chatManage.WikiDisplacedCount = displaced
 	}
 
 	return nil

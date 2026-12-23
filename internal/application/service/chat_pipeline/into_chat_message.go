@@ -64,6 +64,7 @@ func (p *PluginIntoChatMessage) OnEvent(ctx context.Context,
 				// middling matches as exact.
 				if reranking.PreBoostScore(result) >= chatManage.FAQDirectAnswerThreshold && !hasHighConfidenceFAQ {
 					hasHighConfidenceFAQ = true
+					chatManage.FAQDirectLocked = true
 					exactFAQ = len(faqResults) - 1
 					pipelineInfo(ctx, "IntoChatMessage", "high_confidence_faq", map[string]interface{}{
 						"chunk_id":  result.ID,

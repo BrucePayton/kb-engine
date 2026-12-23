@@ -2,6 +2,7 @@ package langfuse
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,23 +25,19 @@ var propagator = propagation.TraceContext{}
 // Manager is the public façade of the langfuse package. A singleton is
 // installed via Init(); callers should treat a nil *Manager as "disabled"
 // and still invoke methods — every public method tolerates a nil receiver.
-//
-// Internally the manager owns an OpenTelemetry TracerProvider backed by an
-// OTLP/HTTP exporter pointing at the Langfuse v3+ / LiteFuse OTel endpoint.
-// The handles (*Trace / *Span / *Generation) wrap OTel spans; spans are
-// buffered by the BatchSpanProcessor and exported complete on End, so there
-// is no per-flush-batch duplication of root spans (the bug the legacy
-// hand-rolled translator had on long traces spanning multiple flushes).
 type Manager struct {
 	cfg Config
 
-	tp     *sdktrace.TracerProvider
-	tracer trace.Tracer
+	tp          *sdktrace.TracerProvider
+	tracer      trace.Tracer
+	batchTP     *sdktrace.TracerProvider
+	batchTracer trace.Tracer
 	// flushMu prevents concurrent request completions from issuing overlapping
 	// ForceFlush calls against the shared BatchSpanProcessor/exporter.
 	flushMu sync.Mutex
 
-	closed atomic.Bool
+	closed         atomic.Bool
+	promptVersions sync.Map // promptVersionKey -> promptVersionEntry
 }
 
 var (
@@ -56,6 +53,7 @@ func Init(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{cfg: cfg}
+	sampleRate := cfg.effectiveSampleRate()
 	if cfg.Enabled {
 		resAttrs := []attribute.KeyValue{
 			attribute.String("service.name", "weknora"),
@@ -71,34 +69,52 @@ func Init(cfg Config) (*Manager, error) {
 		if err != nil {
 			return nil, err
 		}
-		var sp sdktrace.SpanProcessor
-		if cfg.testExporter != nil {
-			// Test mode: synchronous export on span End (deterministic).
-			sp = sdktrace.NewSimpleSpanProcessor(cfg.testExporter)
-		} else {
-			exp, err := newExporter(context.Background(), cfg)
-			if err != nil {
-				return nil, err
+		sampler := sdktrace.ParentBased(sdktrace.TraceIDRatioBased(sampleRate))
+		if sampleRate <= 0 {
+			sampler = sdktrace.NeverSample()
+		}
+		newProvider := func() (*sdktrace.TracerProvider, error) {
+			var sp sdktrace.SpanProcessor
+			if cfg.testExporter != nil {
+				sp = sdktrace.NewSimpleSpanProcessor(cfg.testExporter)
+			} else {
+				exp, err := newExporter(context.Background(), cfg)
+				if err != nil {
+					return nil, err
+				}
+				sp = sdktrace.NewBatchSpanProcessor(exp,
+					sdktrace.WithBatchTimeout(cfg.FlushInterval),
+					sdktrace.WithMaxExportBatchSize(cfg.FlushAt),
+					sdktrace.WithMaxQueueSize(cfg.QueueSize),
+				)
 			}
-			sp = sdktrace.NewBatchSpanProcessor(exp,
-				sdktrace.WithBatchTimeout(cfg.FlushInterval),
-				sdktrace.WithMaxExportBatchSize(cfg.FlushAt),
-				sdktrace.WithMaxQueueSize(cfg.QueueSize),
+			return sdktrace.NewTracerProvider(
+				sdktrace.WithResource(res),
+				sdktrace.WithSpanProcessor(sp),
+				sdktrace.WithSampler(sampler),
+			), nil
+		}
+		newTracer := func(tp *sdktrace.TracerProvider) trace.Tracer {
+			return tp.Tracer(langfuseScopeName,
+				trace.WithInstrumentationVersion(langfuseScopeVersion),
+				trace.WithInstrumentationAttributes(attribute.String("public_key", cfg.PublicKey)),
 			)
 		}
-		m.tp = sdktrace.NewTracerProvider(
-			sdktrace.WithResource(res),
-			sdktrace.WithSpanProcessor(sp),
-			sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRate))),
-		)
-		m.tracer = m.tp.Tracer(langfuseScopeName,
-			trace.WithInstrumentationVersion(langfuseScopeVersion),
-			trace.WithInstrumentationAttributes(attribute.String("public_key", cfg.PublicKey)),
-		)
-		// Extraction/injection in this package use the package-level
-		// `propagator` directly, so we deliberately do NOT call
-		// otel.SetTextMapPropagator here — mutating global OTel state could
-		// interfere with any other OTel instrumentation in the process.
+		m.tp, err = newProvider()
+		if err != nil {
+			return nil, err
+		}
+		m.tracer = newTracer(m.tp)
+		m.batchTracer = m.tracer
+		if cfg.testExporter == nil {
+			// Keep batch-only spans (IM QA, ci-eval) off the queue that online HTTP traces flush.
+			m.batchTP, err = newProvider()
+			if err != nil {
+				_ = m.tp.Shutdown(context.Background())
+				return nil, err
+			}
+			m.batchTracer = newTracer(m.batchTP)
+		}
 	}
 
 	globalMu.Lock()
@@ -108,7 +124,7 @@ func Init(cfg Config) (*Manager, error) {
 	if cfg.Enabled {
 		logger.Infof(context.Background(),
 			"[Langfuse] enabled host=%s flush_at=%d flush_interval=%s sample_rate=%.2f (OTLP/OTel SDK)",
-			cfg.Host, cfg.FlushAt, cfg.FlushInterval, cfg.SampleRate,
+			cfg.Host, cfg.FlushAt, cfg.FlushInterval, sampleRate,
 		)
 	}
 	return m, nil
@@ -137,23 +153,34 @@ func (m *Manager) Tracer() trace.Tracer {
 	return m.tracer
 }
 
-// ForceFlush synchronously exports every span that has ended so far. Online
-// request traces call this at the root-trace boundary instead of relying only
-// on the BatchSpanProcessor timer: a healthy HTTP/agent response must be
-// discoverable in Langfuse when the response completes.
+func (m *Manager) tracerFor(ctx context.Context) trace.Tracer {
+	if batchExport(ctx) && m.batchTracer != nil {
+		return m.batchTracer
+	}
+	return m.tracer
+}
+
+// ForceFlush explicitly drains both export queues.
 func (m *Manager) ForceFlush(ctx context.Context) error {
 	if m == nil || !m.Enabled() {
 		return nil
 	}
+	err := m.flushPrimary(ctx)
+	if m.batchTP != nil {
+		err = errors.Join(err, m.batchTP.ForceFlush(ctx))
+	}
+	return err
+}
+
+func (m *Manager) flushPrimary(ctx context.Context) error {
 	m.flushMu.Lock()
 	defer m.flushMu.Unlock()
 	return m.tp.ForceFlush(ctx)
 }
 
-// flushCompletedTrace is the common durability boundary for root traces. It
-// is intentionally bounded so an observability outage cannot hang production
-// traffic indefinitely; failures are always logged and never replace the
-// application response.
+// flushCompletedTrace is the durability boundary for non-batch root traces.
+// Batch-exported traces (IM QA, ci-eval) deliberately skip this so they never
+// contend on flushMu.
 func (m *Manager) flushCompletedTrace(source string) {
 	if m == nil || !m.Enabled() {
 		return
@@ -161,7 +188,7 @@ func (m *Manager) flushCompletedTrace(source string) {
 	const timeout = 5 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if err := m.ForceFlush(ctx); err != nil {
+	if err := m.flushPrimary(ctx); err != nil {
 		logger.Errorf(context.Background(), "[Langfuse] force flush failed source=%s: %v", source, err)
 		return
 	}
@@ -179,5 +206,10 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	if !m.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	return m.tp.Shutdown(ctx)
+	if m.batchTP == nil {
+		return m.tp.Shutdown(ctx)
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.batchTP.Shutdown(ctx) }()
+	return errors.Join(m.tp.Shutdown(ctx), <-done)
 }

@@ -164,6 +164,19 @@ func NormalizePageView(view string) string {
 	return truncateRunes(strings.Join(strings.Fields(view), " "), PageViewMaxRunes)
 }
 
+// EvalPromptRef references an immutable, already-composed Langfuse prompt version
+// to execute for a single authorized ci-eval turn (zero DB mutation, zero component switches).
+type EvalPromptRef struct {
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+}
+
+// EvalRetrievalOverride optionally overrides retrieval/rerank knobs for a single authorized ci-eval turn.
+type EvalRetrievalOverride struct {
+	RerankEnabled   *bool    `json:"rerank_enabled,omitempty"`
+	RerankThreshold *float64 `json:"rerank_threshold,omitempty"`
+}
+
 // QARequest consolidates all parameters for KnowledgeQA and AgentQA service calls,
 // replacing the previous 14-parameter method signatures.
 // EventBus is passed separately to avoid circular dependency with the event package.
@@ -220,7 +233,9 @@ type QARequest struct {
 	Resume *AgentResume
 	// RunNote is appended to the system prompt of this run only: how the
 	// run was started, for runs nobody is watching.
-	RunNote string
+	RunNote               string
+	EvalPromptRef         *EvalPromptRef
+	EvalRetrievalOverride *EvalRetrievalOverride
 }
 
 // AgentResume is what a resumed run continues from.

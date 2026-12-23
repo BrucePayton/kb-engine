@@ -95,6 +95,11 @@ type CreateKnowledgeQARequest struct {
 
 	// ReasoningEffort overrides thinking for this request; empty inherits the agent configuration.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+
+	// Stateless ci-eval Langfuse spliced prompt pointer & optional retrieval override.
+	// Silently ignored unless X-Eval-Environment: ci-eval and valid X-Eval-Internal-Token are verified.
+	EvalPromptRef         *types.EvalPromptRef         `json:"eval_prompt_ref,omitempty" swaggerignore:"true"`
+	EvalRetrievalOverride *types.EvalRetrievalOverride `json:"eval_retrieval_override,omitempty" swaggerignore:"true"`
 }
 
 // AttachmentUpload represents a file attachment upload from the client
