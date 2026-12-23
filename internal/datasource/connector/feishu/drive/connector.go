@@ -20,13 +20,35 @@ import (
 // enumeration and Fetch dispatch differ. See 飞书云盘数据源设计.md and
 // ADR-0001..0004.
 type DriveConnector struct {
-	region core.Region
+	region   core.Region
+	resolver core.DelegatedAuthorizationResolver
 }
+
+const (
+	personalDriveRootID   = "__feishu_personal_drive_root__"
+	accessibleDriveRootID = "__feishu_accessible_drive_root__"
+)
 
 // NewDriveConnector creates a Drive connector for the given region
 // (RegionFeishuDrive or RegionLarkDrive).
 func NewDriveConnector(region core.Region) *DriveConnector {
 	return &DriveConnector{region: region}
+}
+
+func NewDriveConnectorWithAuthorizationResolver(region core.Region, resolver core.DelegatedAuthorizationResolver) *DriveConnector {
+	return &DriveConnector{region: region, resolver: resolver}
+}
+
+func (c *DriveConnector) newClient(ctx context.Context, config *types.DataSourceConfig) (*core.Client, *core.Config, error) {
+	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	if err != nil {
+		return nil, nil, err
+	}
+	client, err := core.NewClientForDataSource(ctx, config, feishuConfig, c.resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client, feishuConfig, nil
 }
 
 // Drive supports resumable streaming sync; the service prefers FetchStream over
@@ -51,12 +73,10 @@ func (c *DriveConnector) Type() string {
 // connectivity. It does not validate folder_token here - that is done in
 // ListResources when the user loads the tree root. Mirrors the wiki Connector.
 func (c *DriveConnector) Validate(ctx context.Context, config *types.DataSourceConfig) error {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, _, err := c.newClient(ctx, config)
 	if err != nil {
 		return err
 	}
-
-	client := core.NewClient(feishuConfig)
 	if err := client.Ping(ctx); err != nil {
 		return fmt.Errorf("%s connection failed: %w", c.region.Label, err)
 	}
@@ -83,30 +103,37 @@ func (c *DriveConnector) Validate(ctx context.Context, config *types.DataSourceC
 func (c *DriveConnector) ListResources(
 	ctx context.Context, config *types.DataSourceConfig, parentID string,
 ) ([]types.Resource, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
 
-	client := core.NewClient(feishuConfig)
-
 	if parentID == "" {
+		if feishuConfig.AuthorizationMode == core.AuthorizationModeUserDelegated {
+			if _, listErr := client.ListDriveFilesAllPages(ctx, ""); listErr != nil {
+				return nil, fmt.Errorf("list personal feishu drive root: %w", listErr)
+			}
+			return []types.Resource{
+				{
+					ExternalID: personalDriveRootID, Name: "我的空间", Type: "drive_root",
+					HasChildren: true, Metadata: map[string]interface{}{"personal": true},
+				},
+				{
+					ExternalID: accessibleDriveRootID, Name: "可访问文档（含共享）", Type: "drive_scope",
+					HasChildren: true, Metadata: map[string]interface{}{"delegated_search": true},
+				},
+			}, nil
+		}
 		// Root load: read the user-supplied folder_token from config.ResourceIDs.
 		rootFolderToken := driveRootFolderToken(config)
 		if rootFolderToken == "" {
 			return nil, fmt.Errorf("folder_token is required; specify a Drive folder token")
 		}
-		// Validate access by listing the root's direct children (also lazy-loads
-		// the first level for the picker). Reuse the list call rather than a
-		// separate ping.
 		files, err := client.ListDriveFilesAllPages(ctx, rootFolderToken)
 		if err != nil {
 			return nil, fmt.Errorf("list feishu drive folder %s: %w", rootFolderToken, err)
 		}
-		_ = files // children returned via the parentID == rootFolderToken branch below
-		// Resolve the root folder's human-readable name via the folder meta API.
-		// Best-effort: on failure (no permission / not found) fall back to the
-		// folder_token so the picker still renders something usable.
+		_ = files
 		folderName := rootFolderToken
 		if meta, mErr := client.GetDriveFolderMeta(ctx, rootFolderToken); mErr != nil {
 			logger.Warnf(ctx, "[FeishuDrive] resolve root folder name failed: %v (falling back to token)", mErr)
@@ -116,11 +143,23 @@ func (c *DriveConnector) ListResources(
 		return []types.Resource{c.driveFolderToResource(rootFolderToken, "", rootFolderToken, folderName)}, nil
 	}
 
+	if parentID == accessibleDriveRootID {
+		files, searchErr := client.SearchAccessibleDriveFilesAllPages(ctx)
+		if searchErr != nil {
+			return nil, fmt.Errorf("list accessible feishu documents: %w", searchErr)
+		}
+		resources := make([]types.Resource, 0, len(files))
+		for _, f := range files {
+			f.ParentToken = accessibleDriveRootID
+			resources = append(resources, c.driveFileToResource(accessibleDriveRootID, f))
+		}
+		return resources, nil
+	}
+
 	// Lazy load: list only the direct children of the given folder.
 	rootFolderToken, folderToken := parseDriveResourceID(parentID)
 	if folderToken == "" {
-		// parentID is a bare root folder token -> list its children.
-		folderToken = rootFolderToken
+		folderToken = driveAPIFolderToken(rootFolderToken)
 	}
 	files, err := client.ListDriveFilesAllPages(ctx, folderToken)
 	if err != nil {
@@ -148,11 +187,10 @@ func (c *DriveConnector) ListResources(
 func (c *DriveConnector) ResolveResourceAncestors(
 	ctx context.Context, config *types.DataSourceConfig, resourceIDs []string,
 ) ([]string, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, _, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	client := core.NewClient(feishuConfig)
 
 	seen := make(map[string]bool)
 	ancestors := make([]string, 0)
@@ -172,6 +210,10 @@ func (c *DriveConnector) ResolveResourceAncestors(
 		rootFolderToken, fileToken := parseDriveResourceID(rid)
 		if rootFolderToken == "" || fileToken == "" {
 			// A root-level selection is already a top-level node; nothing to reveal.
+			continue
+		}
+		if rootFolderToken == accessibleDriveRootID {
+			add(rootFolderToken)
 			continue
 		}
 		rootSelections[rootFolderToken] = append(rootSelections[rootFolderToken], selection{fileToken})
@@ -198,7 +240,7 @@ func (c *DriveConnector) ResolveResourceAncestors(
 			}
 			visited[cur] = true
 
-			files, err := client.ListDriveFilesAllPages(ctx, cur)
+			files, err := client.ListDriveFilesAllPages(ctx, driveAPIFolderToken(cur))
 			if err != nil {
 				logger.Warnf(ctx, "[FeishuDrive] resolve ancestors: list %s: %v", cur, err)
 				continue
@@ -254,11 +296,10 @@ func buildDriveAncestorChain(rootFolderToken, cur string, parentFolder map[strin
 func (c *DriveConnector) FetchAll(
 	ctx context.Context, config *types.DataSourceConfig, resourceIDs []string,
 ) ([]types.FetchedItem, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	client := core.NewClient(feishuConfig)
 	return core.FetchAllEngine(ctx, client, config, resourceIDs,
 		&driveOps{region: c.region, parseMode: feishuConfig.ParseMode})
 }
@@ -270,11 +311,10 @@ func (c *DriveConnector) FetchAll(
 func (c *DriveConnector) FetchIncremental(
 	ctx context.Context, config *types.DataSourceConfig, cursor *types.SyncCursor,
 ) ([]types.FetchedItem, *types.SyncCursor, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, nil, err
 	}
-	client := core.NewClient(feishuConfig)
 	ops := &driveOps{region: c.region, parseMode: feishuConfig.ParseMode}
 	if len(config.ResourceIDs) == 0 {
 		return nil, nil, errors.New(ops.EmptyResourceIDsError())
@@ -294,11 +334,10 @@ func (c *DriveConnector) FetchStream(
 	ctx context.Context, config *types.DataSourceConfig,
 	cursor *types.SyncCursor, h datasource.StreamHandler,
 ) (*types.SyncCursor, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	client := core.NewClient(feishuConfig)
 	ops := &driveOps{region: c.region, parseMode: feishuConfig.ParseMode}
 	if len(config.ResourceIDs) == 0 {
 		return nil, errors.New(ops.EmptyResourceIDsError())
@@ -311,11 +350,10 @@ func (c *DriveConnector) FetchFullStream(
 	ctx context.Context, config *types.DataSourceConfig,
 	cursor *types.SyncCursor, h datasource.StreamHandler,
 ) (*types.SyncCursor, error) {
-	feishuConfig, err := core.ParseFeishuConfig(config, c.region)
+	client, feishuConfig, err := c.newClient(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	client := core.NewClient(feishuConfig)
 	ops := &driveOps{region: c.region, parseMode: feishuConfig.ParseMode}
 	if len(config.ResourceIDs) == 0 {
 		return nil, errors.New(ops.EmptyResourceIDsError())
@@ -590,6 +628,13 @@ func driveRootFolderToken(config *types.DataSourceConfig) string {
 	}
 	root, _ := parseDriveResourceID(config.ResourceIDs[0])
 	return root
+}
+
+func driveAPIFolderToken(resourceToken string) string {
+	if resourceToken == personalDriveRootID {
+		return ""
+	}
+	return resourceToken
 }
 
 // driveFolderToResource builds the root Resource for a Drive folder. The root

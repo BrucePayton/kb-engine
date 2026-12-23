@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
 )
 
@@ -16,15 +17,7 @@ func BuildStorageBackendPath(backendID, providerPath string) string {
 }
 
 func ParseStorageBackendPath(path string) (backendID, providerPath string, ok bool) {
-	if !strings.HasPrefix(path, storageBackendScheme) {
-		return "", "", false
-	}
-	rest := strings.TrimPrefix(path, storageBackendScheme)
-	parts := strings.SplitN(rest, "/", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", false
-	}
-	return parts[0], parts[1], true
+	return utils.SplitStorageBackendPath(path)
 }
 
 // KnowledgeBaseType represents the type of the knowledge base
@@ -122,6 +115,8 @@ type KnowledgeBase struct {
 	// IndexingStrategy controls which indexing pipelines are active for this knowledge base.
 	// Pipelines: vector search, keyword search, wiki generation, knowledge graph extraction.
 	IndexingStrategy IndexingStrategy `yaml:"indexing_strategy"       json:"indexing_strategy"       gorm:"column:indexing_strategy;type:json" extensions:"x-agent,x-agent-response"`
+	// MemberACL enforces optional member-level visibility and admin grants within the workspace.
+	MemberACL *KnowledgeBaseMemberACL `yaml:"member_acl,omitempty"    json:"member_acl,omitempty"    gorm:"column:member_acl;type:json"`
 	// IsPinned and PinnedAt are computed per-caller from user_kb_pins
 	// (see migration 000050). They used to be stored on the row itself,
 	// which made pinning a workspace-wide ordering decision gated behind

@@ -94,6 +94,7 @@ type RouterParams struct {
 	RedisClient                  *redis.Client
 	DataSourceHandler            *handler.DataSourceHandler
 	DataSourceCredentialsHandler *handler.DataSourceCredentialsHandler
+	FeishuAuthorizationHandler   *handler.FeishuAuthorizationHandler
 	WeKnoraCloudHandler          *handler.WeKnoraCloudHandler
 	ConflictHandler              *handler.ConflictHandler
 	WikiPageHandler              *handler.WikiPageHandler
@@ -333,6 +334,7 @@ func NewRouter(params RouterParams) *gin.Engine {
 		RegisterEmbedChannelRoutes(v1, params.EmbedChannelHandler, rbacGuards)
 		RegisterMCPEndpointRoutes(v1, params.MCPEndpointHandler, rbacGuards)
 		RegisterDataSourceRoutes(v1, params.DataSourceHandler, params.DataSourceCredentialsHandler, rbacGuards)
+		RegisterFeishuAuthorizationRoutes(v1, params.FeishuAuthorizationHandler, rbacGuards)
 		RegisterWeKnoraCloudRoutes(v1, params.WeKnoraCloudHandler, rbacGuards)
 		RegisterConflictRoutes(v1, params.ConflictHandler, rbacGuards)
 		RegisterWikiPageRoutes(v1, params.WikiPageHandler, rbacGuards)

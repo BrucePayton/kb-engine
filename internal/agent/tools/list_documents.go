@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -111,6 +112,16 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: fmt.Sprintf("failed to list documents: %v", err)}, err
 	}
+	now := time.Now()
+	retrievable := make([]*types.Knowledge, 0, len(filtered))
+	for _, k := range filtered {
+		if k != nil && k.IsRetrievableAt(now) {
+			retrievable = append(retrievable, k)
+		} else if total > 0 {
+			total--
+		}
+	}
+	filtered = retrievable
 
 	documents := make([]map[string]interface{}, 0, len(filtered))
 	var b strings.Builder

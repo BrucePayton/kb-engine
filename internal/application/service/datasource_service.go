@@ -422,6 +422,7 @@ func (s *DataSourceService) ValidateConnection(ctx context.Context, dsID string)
 	if err != nil {
 		return datasource.ErrInvalidConfig
 	}
+	bindDataSourceRuntimeConfig(ds, config)
 
 	// Validate connection
 	if err := connector.Validate(ctx, config); err != nil {
@@ -464,6 +465,7 @@ func (s *DataSourceService) ListAvailableResources(
 	if err != nil {
 		return nil, datasource.ErrInvalidConfig
 	}
+	bindDataSourceRuntimeConfig(ds, config)
 
 	// List resources
 	resources, err := connector.ListResources(ctx, config, parentID)
@@ -498,6 +500,7 @@ func (s *DataSourceService) ResolveResourceAncestors(
 	if err != nil {
 		return nil, datasource.ErrInvalidConfig
 	}
+	bindDataSourceRuntimeConfig(ds, config)
 
 	ancestors, err := connector.ResolveResourceAncestors(ctx, config, resourceIDs)
 	if err != nil {
@@ -789,6 +792,7 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		_ = s.dsRepo.UpdateSyncState(ctx, ds)
 		return err
 	}
+	bindDataSourceRuntimeConfig(ds, config)
 	if _, ok := s.syncLogRepo.(interfaces.AsyncParseSyncLogRepository); ok {
 		ctx = types.WithAsyncParseTracker(types.WithSyncLogID(types.WithDataSourceID(ctx, ds.ID), syncLog.ID), &types.AsyncParseTracker{})
 	}
@@ -1865,11 +1869,19 @@ func (s *DataSourceService) validateDataSourceConfig(ctx context.Context, ds *ty
 	if err != nil {
 		return datasource.ErrInvalidConfig
 	}
+	bindDataSourceRuntimeConfig(ds, config)
 
 	if draft && config != nil && len(config.ResourceIDs) == 0 {
 		return datasource.ValidateCredentials(ctx, connector, config)
 	}
 	return connector.Validate(ctx, config)
+}
+
+func bindDataSourceRuntimeConfig(ds *types.DataSource, config *types.DataSourceConfig) {
+	if ds == nil || config == nil {
+		return
+	}
+	config.TenantID = ds.TenantID
 }
 
 // ingestItem writes a single FetchedItem into the knowledge base.

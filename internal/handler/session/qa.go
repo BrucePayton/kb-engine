@@ -302,6 +302,11 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 	if err := types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, kbIDs, knowledgeIDs); err != nil {
 		return nil, nil, err
 	}
+	if request.AgentSourceTenantID == 0 {
+		if err := h.authorizeExplicitKBTargets(ctx, kbIDs, request.AgentID); err != nil {
+			return nil, nil, err
+		}
+	}
 
 	// KB-anchored built-in agents (wiki fixer, assistant) are opened from a KB
 	// page, not from a tenant's regular agent picker. When the KB is shared,
@@ -922,6 +927,31 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 }
 
 // SearchKnowledge godoc
+func (h *Handler) authorizeExplicitKBTargets(ctx context.Context, kbIDs []string, agentID string) error {
+	if len(kbIDs) == 0 || h.knowledgebaseService == nil {
+		return nil
+	}
+	caller := types.CallerFromContext(ctx)
+	for _, rawID := range kbIDs {
+		kbID := strings.TrimSpace(rawID)
+		if kbID == "" {
+			continue
+		}
+		kb, err := h.knowledgebaseService.GetKnowledgeBaseByIDOnly(ctx, kbID)
+		if err != nil || kb == nil {
+			return errors.NewNotFoundError("Knowledge base not found")
+		}
+		req := access.KBRequest{Caller: caller, AgentID: agentID}
+		if _, err := access.ResolveKB(ctx, req, kb, types.OrgRoleViewer, h.kbShareService, h.agentShareService); err != nil {
+			if stderrors.Is(err, access.ErrNotFound) {
+				return errors.NewNotFoundError("Knowledge base not found")
+			}
+			return errors.NewForbiddenError("无权访问该知识库")
+		}
+	}
+	return nil
+}
+
 // @Summary      知识搜索
 // @Description  在知识库中搜索（不使用LLM总结）。与产品内问答使用同一检索流程（召回、rerank、合并），外部检索首选；可覆盖召回参数与 rerank
 // @Tags         问答
@@ -1002,6 +1032,10 @@ func (h *Handler) SearchKnowledge(c *gin.Context) {
 		return
 	}
 	if err := types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, knowledgeBaseIDs, request.KnowledgeIDs); err != nil {
+		c.Error(err)
+		return
+	}
+	if err := h.authorizeExplicitKBTargets(ctx, knowledgeBaseIDs, ""); err != nil {
 		c.Error(err)
 		return
 	}

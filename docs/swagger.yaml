@@ -1355,41 +1355,6 @@ definitions:
       updated_at:
         type: string
     type: object
-  github_com_Tencent_WeKnora_internal_im.IMChannel:
-    properties:
-      agent_id:
-        type: string
-      bot_identity:
-        type: string
-      created_at:
-        type: string
-      credentials:
-        type: object
-      deleted_at:
-        $ref: '#/definitions/gorm.DeletedAt'
-      enabled:
-        type: boolean
-      id:
-        type: string
-      knowledge_base_id:
-        type: string
-      locale:
-        type: string
-      mode:
-        type: string
-      name:
-        type: string
-      output_mode:
-        type: string
-      platform:
-        type: string
-      session_mode:
-        type: string
-      tenant_id:
-        type: integer
-      updated_at:
-        type: string
-    type: object
   github_com_Tencent_WeKnora_internal_im.IMChannelSummary:
     properties:
       agent_id:
@@ -1522,6 +1487,12 @@ definitions:
         items:
           type: string
         type: array
+      alternate_compat:
+        additionalProperties:
+          type: object
+        description: AlternateCompat maps each additional wire protocol to its own
+          compat object.
+        type: object
       api:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_models_api.API'
       compat:
@@ -5416,6 +5387,11 @@ definitions:
         type: integer
         x-agent: true
         x-agent-response: true
+      member_acl:
+        allOf:
+        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.KnowledgeBaseMemberACL'
+        description: MemberACL enforces optional member-level visibility and admin
+          grants within the workspace.
       name:
         description: Name of the knowledge base
         type: string
@@ -5585,6 +5561,25 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiConfig'
         description: Wiki configuration (only for wiki-enabled knowledge bases)
+    type: object
+  github_com_Tencent_WeKnora_internal_types.KnowledgeBaseMemberACL:
+    properties:
+      admin_ids:
+        items:
+          type: string
+        type: array
+      member_ids:
+        items:
+          type: string
+        type: array
+      owner_id:
+        type: string
+      ownerless:
+        type: boolean
+      restricted:
+        type: boolean
+      updated_at:
+        type: string
     type: object
   github_com_Tencent_WeKnora_internal_types.KnowledgeBaseProfile:
     properties:
@@ -5903,7 +5898,7 @@ definitions:
         description: |-
           ParserEngineOverrides passes key-value configuration to docreader parsers
           (e.g. pdf_force_scanned=true). Merged with workspace-level overrides in the
-          parse pipeline; per-upload values take priority on conflict.
+          parse pipeline. Only document processing options are accepted here.
         type: object
       parser_engine_rules:
         items:
@@ -10552,6 +10547,58 @@ definitions:
         type: string
         x-agent: wiki_synthesis_model_id
     type: object
+  github_com_Tencent_WeKnora_internal_types.WikiDocument:
+    properties:
+      fail_count:
+        type: integer
+      knowledge_id:
+        type: string
+      last_error:
+        type: string
+      model_calls:
+        type: integer
+      page_retries:
+        type: integer
+      pages_done:
+        type: integer
+      pages_total:
+        type: integer
+      parse_status:
+        type: string
+      reported_calls:
+        type: integer
+      title:
+        type: string
+      tokens:
+        type: integer
+      wiki_status:
+        type: string
+      wiki_updated_at:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types.WikiDocumentList:
+    properties:
+      documents:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiDocument'
+        type: array
+      failed_total:
+        type: integer
+      total:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_types.WikiEnableRequest:
+    properties:
+      content_instructions:
+        type: string
+      extraction_instructions:
+        type: string
+      synthesis_model_id:
+        type: string
+    required:
+    - content_instructions
+    - extraction_instructions
+    type: object
   github_com_Tencent_WeKnora_internal_types.WikiExtractionGranularity:
     enum:
     - focused
@@ -10602,6 +10649,27 @@ definitions:
         type: string
         x-agent: true
     type: object
+  github_com_Tencent_WeKnora_internal_types.WikiFolderImportRequest:
+    properties:
+      folders:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolderTreeNode'
+        minItems: 1
+        type: array
+    required:
+    - folders
+    type: object
+  github_com_Tencent_WeKnora_internal_types.WikiFolderImportResult:
+    properties:
+      created_count:
+        type: integer
+      folders:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolder'
+        type: array
+      reused_count:
+        type: integer
+    type: object
   github_com_Tencent_WeKnora_internal_types.WikiFolderListResponse:
     properties:
       folders:
@@ -10645,6 +10713,17 @@ definitions:
         type: integer
       updated_at:
         type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types.WikiFolderTreeNode:
+    properties:
+      children:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolderTreeNode'
+        type: array
+      name:
+        type: string
+    required:
+    - name
     type: object
   github_com_Tencent_WeKnora_internal_types.WikiFolderUpdateRequest:
     properties:
@@ -12489,6 +12568,11 @@ definitions:
         type: integer
         x-agent: true
         x-agent-response: true
+      member_acl:
+        allOf:
+        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.KnowledgeBaseMemberACL'
+        description: MemberACL enforces optional member-level visibility and admin
+          grants within the workspace.
       my_permission:
         description: |-
           MyPermission is the caller's role on a knowledge base shared from
@@ -13109,6 +13193,14 @@ definitions:
         type: string
       modelName:
         type: string
+      modelType:
+        allOf:
+        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ModelType'
+        description: ModelType selects the remote connection probe and defaults to
+          KnowledgeQA.
+        enum:
+        - KnowledgeQA
+        - VLLM
       provider:
         type: string
       source:
@@ -13661,6 +13753,14 @@ definitions:
         type: string
       modelName:
         type: string
+      modelType:
+        allOf:
+        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ModelType'
+        description: ModelType selects the remote connection probe and defaults to
+          KnowledgeQA.
+        enum:
+        - KnowledgeQA
+        - VLLM
       provider:
         type: string
       source:
@@ -14235,7 +14335,7 @@ definitions:
   internal_handler.UpdateIMChannelResponse:
     properties:
       data:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_im.IMChannel'
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_im.IMChannelSummary'
     type: object
   internal_handler.UpdateKnowledgeBaseRequest:
     properties:
@@ -14263,6 +14363,8 @@ definitions:
         description: New summary; omit to keep it, empty clears it.
         type: string
         x-agent: true
+      enable_status:
+        type: string
       title:
         description: New title; omit to keep it.
         type: string
@@ -14415,6 +14517,18 @@ definitions:
       message:
         type: string
         x-agent: true
+    type: object
+  internal_handler.WikiRetryRequest:
+    properties:
+      knowledge_ids:
+        items:
+          type: string
+        type: array
+    type: object
+  internal_handler.WikiRetryResponse:
+    properties:
+      requeued:
+        type: integer
     type: object
   internal_handler.WikiSearchHit:
     properties:
@@ -19283,7 +19397,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: 检查远程API模型连接是否正常
+      description: 检查远程 API 模型连接。modelType=VLLM 时发送合成图片，收到完整的非空回复才标记为可用。省略 modelType
+        时检查聊天模型。
       parameters:
       - description: 模型检查请求
         in: body
@@ -21969,6 +22084,72 @@ paths:
         target: knowledge_base.get
       x-agent-hint: Renames a tag. tag_id comes from knowledge_base.list_tags. A field
         left out is kept.
+  /knowledge-bases/{id}/wiki/build:
+    post:
+      parameters:
+      - description: 知识库ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Wiki 构建任务已提交
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Wiki 未启用或模型未配置
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 为知识库历史文档触发 Wiki 构建
+      tags:
+      - 知识库
+  /knowledge-bases/{id}/wiki/enable:
+    post:
+      consumes:
+      - application/json
+      description: 保留现有RAG、分块和模型配置。仅保存配置，不触发历史文档生成；随后调用 /knowledge-bases/{id}/wiki/build。省略
+        synthesis_model_id 时保留当前值，空字符串回退到知识库摘要模型。
+      parameters:
+      - description: 知识库ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 两个Prompt和可选生成模型ID
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiEnableRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 启用 Wiki 并保存内容生成要求和提取重点
+      tags:
+      - 知识库
   /knowledge-bases/copy:
     post:
       consumes:
@@ -22956,6 +23137,50 @@ paths:
       summary: Auto-fix wiki issues
       tags:
       - Wiki
+  /knowledgebase/{kb_id}/wiki/documents:
+    get:
+      description: |-
+        Source ingestion and Wiki results are reported separately.
+        Filter failed to locate recoverable Wiki dead letters.
+      parameters:
+      - description: Knowledge base ID
+        in: path
+        name: kb_id
+        required: true
+        type: string
+      - description: Wiki status
+        enum:
+        - failed
+        - partial
+        - pending
+        - running
+        - completed
+        - skipped
+        - not_started
+        in: query
+        name: status
+        type: string
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Page size (1-100)
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiDocumentList'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: List source document Wiki results
+      tags:
+      - Wiki
   /knowledgebase/{kb_id}/wiki/folders:
     get:
       description: Retrieve the direct child folders of a parent folder (parent_id
@@ -23114,6 +23339,44 @@ paths:
       security:
       - Bearer: []
       summary: Rename or move a wiki folder
+      tags:
+      - Wiki
+  /knowledgebase/{kb_id}/wiki/folders/import:
+    post:
+      consumes:
+      - application/json
+      description: 事务合并目录树，同名同父目录复用，不删除已有目录；最多1000个节点、16层。不启用Wiki，不触发生成。
+      parameters:
+      - description: 知识库ID
+        in: path
+        name: kb_id
+        required: true
+        type: string
+      - description: 目录树
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolderImportRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolderImportResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 批量预置 Wiki 目录（支持尚未启用 Wiki 的文档知识库）
       tags:
       - Wiki
   /knowledgebase/{kb_id}/wiki/graph:
@@ -23385,6 +23648,10 @@ paths:
         in: query
         name: status
         type: string
+      - description: Source document ID
+        in: query
+        name: source_ref
+        type: string
       - description: Full-text search
         in: query
         name: query
@@ -23604,6 +23871,38 @@ paths:
         target: knowledge_base.get
       x-agent-hint: Use when wiki.lint reports link problems that do not match the
         page content.
+  /knowledgebase/{kb_id}/wiki/retry:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Restores up to 100 failed documents and schedules the existing Wiki worker.
+        Duplicate requests reuse pending work. Chunks, indexes, and existing Wiki pages are retained.
+      parameters:
+      - description: Knowledge base ID
+        in: path
+        name: kb_id
+        required: true
+        type: string
+      - description: Source document IDs
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.WikiRetryRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.WikiRetryResponse'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Retry failed Wiki operations without reparsing source documents
+      tags:
+      - Wiki
   /knowledgebase/{kb_id}/wiki/revert:
     post:
       consumes:
@@ -30313,6 +30612,7 @@ paths:
     post:
       consumes:
       - application/json
+      description: 重连进程全局 DocReader 解析服务（仅 SystemAdmin JWT 会话可调用，API Key 拒绝）
       parameters:
       - description: DocReader 地址
         in: body

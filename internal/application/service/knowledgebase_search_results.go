@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/conflict"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -307,6 +308,7 @@ func (s *knowledgeBaseService) assembleSearchResults(
 ) []*types.SearchResult {
 	var searchResults []*types.SearchResult
 	addedChunkIDs := make(map[string]bool)
+	now := time.Now()
 	const maxInvalidChunkLog = 8
 	invalidChunkCnt := 0
 	invalidChunkSamples := make([]string, 0, maxInvalidChunkLog)
@@ -331,6 +333,10 @@ func (s *knowledgeBaseService) assembleSearchResults(
 
 		score := idx.scores[chunk.ID]
 		if knowledge, ok := knowledgeMap[chunk.KnowledgeID]; ok {
+			if !knowledge.IsRetrievableAt(now) {
+				logger.Debugf(ctx, "Skip chunk %s because knowledge %s is disabled or outside policy window", chunk.ID, chunk.KnowledgeID)
+				continue
+			}
 			matchType := idx.matchTypes[chunk.ID]
 			matchedContent := idx.matchedContents[chunk.ID]
 			result := s.buildSearchResult(chunk, knowledge, score, matchType, matchedContent)
@@ -362,6 +368,9 @@ func (s *knowledgeBaseService) assembleSearchResults(
 			}
 
 			if knowledge, ok := knowledgeMap[chunk.KnowledgeID]; ok {
+				if !knowledge.IsRetrievableAt(now) {
+					continue
+				}
 				matchType := types.MatchTypeParentChunk
 				if specificType, exists := idx.matchTypes[chunkID]; exists {
 					matchType = specificType

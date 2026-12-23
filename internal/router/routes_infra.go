@@ -123,11 +123,16 @@ func RegisterInitializationRoutes(r *gin.RouterGroup, handler *handler.Initializ
 	g.apiKeyRoute(r, http.MethodGet, "/initialization/ollama/download/progress/:taskId", apiKeyManageModels(apiKeyFullAccess()), g.Viewer(), handler.GetDownloadProgress)
 	g.apiKeyRoute(r, http.MethodGet, "/initialization/ollama/download/tasks", apiKeyManageModels(apiKeyFullAccess()), g.Viewer(), handler.ListDownloadTasks)
 
-	// 远程API相关接口
-	g.apiKeyRoute(r, http.MethodPost, "/initialization/remote/check", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.CheckRemoteModel)
-	g.apiKeyRoute(r, http.MethodPost, "/initialization/embedding/test", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.TestEmbeddingModel)
-	g.apiKeyRoute(r, http.MethodPost, "/initialization/rerank/check", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.CheckRerankModel)
-	g.apiKeyRoute(r, http.MethodPost, "/initialization/asr/check", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.CheckASRModel)
+	// 远程API相关接口；内置模型可由 SystemAdmin 在非空间管理员身份下测试，
+	// handler 内对非内置模型/裸 URL 仍要求空间管理员权限。
+	g.apiKeyRoute(r, http.MethodPost, "/initialization/remote/check",
+		apiKeyManageModels(apiKeyFullAccess()), g.AdminOrSystemAdmin(), handler.CheckRemoteModel)
+	g.apiKeyRoute(r, http.MethodPost, "/initialization/embedding/test",
+		apiKeyManageModels(apiKeyFullAccess()), g.AdminOrSystemAdmin(), handler.TestEmbeddingModel)
+	g.apiKeyRoute(r, http.MethodPost, "/initialization/rerank/check",
+		apiKeyManageModels(apiKeyFullAccess()), g.AdminOrSystemAdmin(), handler.CheckRerankModel)
+	g.apiKeyRoute(r, http.MethodPost, "/initialization/asr/check",
+		apiKeyManageModels(apiKeyFullAccess()), g.AdminOrSystemAdmin(), handler.CheckASRModel)
 	g.apiKeyRoute(r, http.MethodPost, "/initialization/multimodal/test", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.TestMultimodalFunction)
 
 	g.apiKeyRoute(r, http.MethodPost, "/initialization/extract/text-relation", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.ExtractTextRelations)
@@ -352,6 +357,22 @@ func RegisterDataSourceRoutes(
 		ds.GET("/:id/logs", g.Viewer(), handler.GetSyncLogs)
 		ds.GET("/logs/:log_id", g.Viewer(), handler.GetSyncLog)
 	}
+}
+
+// RegisterFeishuAuthorizationRoutes manages the tenant OAuth application and
+// the current user's delegated Feishu identity.
+func RegisterFeishuAuthorizationRoutes(r *gin.RouterGroup, h *handler.FeishuAuthorizationHandler, g *rbacGuards) {
+	if h == nil {
+		return
+	}
+	routes := g.apiKeyGroup(r.Group("/feishu-oauth"), apiKeyManageDataSources(apiKeyFullAccess()))
+	routes.GET("/apps", g.Admin(), h.ListApps)
+	routes.POST("/apps", g.Admin(), h.CreateApp)
+	routes.POST("/device", g.Admin(), h.StartDevice)
+	routes.POST("/device/start", g.Admin(), h.StartDevice)
+	routes.GET("/device/:attempt_id", g.Admin(), h.PollDevice)
+	routes.GET("/authorizations", g.Admin(), h.ListAuthorizations)
+	routes.DELETE("/authorizations/:id", g.Admin(), h.Revoke)
 }
 
 // RegisterWeKnoraCloudRoutes 注册 WeKnoraCloud 初始化路由

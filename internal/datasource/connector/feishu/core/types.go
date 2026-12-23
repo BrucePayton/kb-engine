@@ -11,18 +11,96 @@
 package core
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
 
+// AuthorizationMode identifies which Feishu identity is used for every API
+// request made by a data source.
+type AuthorizationMode string
+
+const (
+	AuthorizationModeApplication   AuthorizationMode = "application"
+	AuthorizationModeUserDelegated AuthorizationMode = "user_delegated"
+)
+
+const (
+	DelegatedAuthorizationPurposeDataSource = "datasource"
+	DelegatedAuthorizationPurposeIMACL      = "im_acl"
+)
+
+// DelegatedDocumentScopes is the least-privilege user-identity scope set
+// needed to enumerate and ingest the supported Wiki and Drive document types.
+const DelegatedDocumentScopes = "wiki:wiki:readonly wiki:space:retrieve wiki:node:retrieve " +
+	"space:document:retrieve drive:drive:readonly drive:drive.metadata:readonly drive:file:readonly " +
+	"drive:file:download drive:export:readonly docx:document:readonly docs:document.content:read " +
+	"docs:document:export docs:document.media:download docs:doc:readonly sheets:spreadsheet:readonly " +
+	"sheets:spreadsheet:read sheets:spreadsheet.meta:read slides:presentation:read bitable:app:readonly " +
+	"base:app:read base:table:read base:field:read base:view:read base:record:read " +
+	"base:record:retrieve search:docs:read"
+
+const DelegatedShuchaoACLScopes = "contact:contact.base:readonly contact:user.base:readonly " +
+	"contact:user.department:readonly contact:department.base:readonly contact:department.organize:readonly"
+
+const DelegatedUserScopes = DelegatedDocumentScopes
+
+const DelegatedOAuthScopes = DelegatedDocumentScopes + " offline_access"
+
+func DelegatedOAuthScopesForPurpose(purpose string) (string, error) {
+	switch strings.TrimSpace(purpose) {
+	case "", DelegatedAuthorizationPurposeDataSource:
+		return DelegatedDocumentScopes + " offline_access", nil
+	case DelegatedAuthorizationPurposeIMACL:
+		return DelegatedDocumentScopes + " " + DelegatedShuchaoACLScopes + " offline_access", nil
+	default:
+		return "", fmt.Errorf("unsupported Feishu delegated authorization purpose %q", purpose)
+	}
+}
+
+func MissingDelegatedUserScopes(granted string) []string {
+	have := make(map[string]struct{})
+	for _, scope := range strings.Fields(granted) {
+		have[scope] = struct{}{}
+	}
+	var missing []string
+	for _, scope := range strings.Fields(DelegatedUserScopes) {
+		if _, ok := have[scope]; !ok {
+			missing = append(missing, scope)
+		}
+	}
+	return missing
+}
+
+func ParseAuthorizationMode(raw string) (AuthorizationMode, error) {
+	mode := AuthorizationMode(strings.TrimSpace(raw))
+	if mode == "" {
+		return AuthorizationModeApplication, nil
+	}
+	switch mode {
+	case AuthorizationModeApplication, AuthorizationModeUserDelegated:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("unsupported feishu authorization mode %q", raw)
+	}
+}
+
 // Config holds Feishu-specific configuration for the data source connector.
 // Uses the self-built app (企业自建应用) authentication model.
 type Config struct {
+	AuthorizationMode AuthorizationMode `json:"auth_mode,omitempty"`
+
 	// App ID from Feishu developer console
 	AppID string `json:"app_id"`
 
 	// App Secret from Feishu developer console
 	AppSecret string `json:"app_secret"`
+
+	// UserAccessToken is an in-memory hand-off from the delegated authorization store.
+	UserAccessToken string `json:"user_access_token,omitempty"`
+
+	// AuthorizationID points to the encrypted delegated-user authorization row.
+	AuthorizationID string `json:"authorization_id,omitempty"`
 
 	// Base URL for Feishu API (default: https://open.feishu.cn)
 	// Use https://open.larksuite.com for Lark (international) deployments
@@ -146,6 +224,14 @@ type WikiSpaceListData struct {
 type WikiSpaceListResponse struct {
 	ApiResponse
 	Data WikiSpaceListData `json:"data"`
+}
+
+// WikiSpaceGetResponse is returned by GET /wiki/v2/spaces/:space_id.
+type WikiSpaceGetResponse struct {
+	ApiResponse
+	Data struct {
+		Space WikiSpace `json:"space"`
+	} `json:"data"`
 }
 
 // WikiSpace represents a Feishu Wiki space.
@@ -338,6 +424,35 @@ type driveFolderMetaData struct {
 type driveFolderMetaResponse struct {
 	ApiResponse
 	Data driveFolderMetaData `json:"data"`
+}
+
+// DriveDocumentSearchResponse is returned by Search v2's doc_wiki endpoint.
+type DriveDocumentSearchResponse struct {
+	ApiResponse
+	Data DriveDocumentSearchData `json:"data"`
+}
+
+type DriveDocumentSearchData struct {
+	Total           int                         `json:"total"`
+	HasMore         bool                        `json:"has_more"`
+	PageToken       string                      `json:"page_token"`
+	PaginationToken string                      `json:"pagination_token"`
+	Results         []DriveDocumentSearchResult `json:"res_units"`
+}
+
+type DriveDocumentSearchResult struct {
+	TitleHighlighted string                  `json:"title_highlighted"`
+	EntityType       string                  `json:"entity_type"`
+	ResultMeta       DriveDocumentSearchMeta `json:"result_meta"`
+}
+
+type DriveDocumentSearchMeta struct {
+	DocTypes   string `json:"doc_types"`
+	Token      string `json:"token"`
+	URL        string `json:"url"`
+	OwnerID    string `json:"owner_id"`
+	CreateTime int64  `json:"create_time"`
+	UpdateTime int64  `json:"update_time"`
 }
 
 // DriveFileListFailure records a single sub-folder listing that failed during a

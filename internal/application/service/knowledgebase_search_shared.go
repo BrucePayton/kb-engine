@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -41,13 +42,33 @@ func (s *knowledgeBaseService) fetchKnowledgeDataWithShared(ctx context.Context,
 		return nil, err
 	}
 	permissions := kbReadPermissions(ctx, s.kbShareService)
+	caller := types.CallerFromContext(ctx)
+	kbAllowedCache := make(map[string]bool)
+	canReadKB := func(kbID string, ownerTenantID uint64) bool {
+		if val, seen := kbAllowedCache[kbID]; seen {
+			return val
+		}
+		allowed, err := permissions.Check(kbID, ownerTenantID, types.OrgRoleViewer)
+		if err != nil || !allowed {
+			kbAllowedCache[kbID] = false
+			return false
+		}
+		if s.repo != nil && ownerTenantID == caller.TenantID && caller.UserID != "" && !access.HasKBGrant(ctx, kbID, ownerTenantID, types.OrgRoleViewer) {
+			if kb, kbErr := s.repo.GetKnowledgeBaseByID(ctx, kbID); kbErr == nil && kb != nil {
+				_, ok := kb.ResolveSameTenantMemberPermission(ctx, caller)
+				kbAllowedCache[kbID] = ok
+				return ok
+			}
+		}
+		kbAllowedCache[kbID] = true
+		return true
+	}
 	knowledgeMap := make(map[string]*types.Knowledge, len(rows))
 	appendAllowed := func(k *types.Knowledge) {
 		if k == nil {
 			return
 		}
-		allowed, err := permissions.Check(k.KnowledgeBaseID, k.TenantID, types.OrgRoleViewer)
-		if err == nil && allowed {
+		if canReadKB(k.KnowledgeBaseID, k.TenantID) {
 			knowledgeMap[k.ID] = k
 		}
 	}
@@ -80,14 +101,34 @@ func (s *knowledgeBaseService) listChunksByIDWithShared(ctx context.Context,
 		return nil, err
 	}
 	permissions := kbReadPermissions(ctx, s.kbShareService)
+	caller := types.CallerFromContext(ctx)
+	kbAllowedCache := make(map[string]bool)
+	canReadKB := func(kbID string, ownerTenantID uint64) bool {
+		if val, seen := kbAllowedCache[kbID]; seen {
+			return val
+		}
+		allowed, err := permissions.Check(kbID, ownerTenantID, types.OrgRoleViewer)
+		if err != nil || !allowed {
+			kbAllowedCache[kbID] = false
+			return false
+		}
+		if s.repo != nil && ownerTenantID == caller.TenantID && caller.UserID != "" && !access.HasKBGrant(ctx, kbID, ownerTenantID, types.OrgRoleViewer) {
+			if kb, kbErr := s.repo.GetKnowledgeBaseByID(ctx, kbID); kbErr == nil && kb != nil {
+				_, ok := kb.ResolveSameTenantMemberPermission(ctx, caller)
+				kbAllowedCache[kbID] = ok
+				return ok
+			}
+		}
+		kbAllowedCache[kbID] = true
+		return true
+	}
 	chunks := make([]*types.Chunk, 0, len(rows))
 	foundSet := make(map[string]bool)
 	appendAllowed := func(c *types.Chunk) {
 		if c == nil || foundSet[c.ID] {
 			return
 		}
-		allowed, err := permissions.Check(c.KnowledgeBaseID, c.TenantID, types.OrgRoleViewer)
-		if err == nil && allowed {
+		if canReadKB(c.KnowledgeBaseID, c.TenantID) {
 			chunks = append(chunks, c)
 			foundSet[c.ID] = true
 		}

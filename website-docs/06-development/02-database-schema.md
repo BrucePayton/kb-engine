@@ -20,14 +20,14 @@ WeKnora 使用版本化迁移维护数据库结构，PostgreSQL 与 SQLite 分�
 
 ```text
 migrations/
-├── versioned/     # PostgreSQL/ParadeDB 版本化迁移：000000-000142 共 143 版（286 个 .up/.down.sql 文件）
-├── sqlite/        # SQLite 迁移：000000_init（压平的全量 schema）+ 000001-000056 增量版本
+├── versioned/     # PostgreSQL/ParadeDB 版本化迁移：000000-000146 共 147 版（294 个 .up/.down.sql 文件）
+├── sqlite/        # SQLite 迁移：000000_init（压平的全量 schema）+ 000001-000058 增量版本
 ├── paradedb/      # ParadeDB 附加脚本：00-init-db.sql、01-migrate-to-paradedb.sql（存量库切换）
 └── mysql/         # 00-init-db.sql，遗留的一次性 MySQL 建表脚本（未接入代码）
 ```
 
-- PostgreSQL 的 `versioned/` 从 `000000_init` 到 `000142_agent_prompts_principal_width`；
-- `sqlite/` 以 `000000_init` 作为压平后的全量初始化（JSONB→TEXT、SERIAL→AUTOINCREMENT 等方言差异已适配），其后追加增量版本（当前到 `000056_conflict_proofs`），同样由 golang-migrate 顺序执行；
+- PostgreSQL 的 `versioned/` 从 `000000_init` 到 `000146_wiki_ingest_budget`；
+- `sqlite/` 以 `000000_init` 作为压平后的全量初始化（JSONB→TEXT、SERIAL→AUTOINCREMENT 等方言差异已适配），其后追加增量版本（当前到 `000058_wiki_ingest_budget`），同样由 golang-migrate 顺序执行；
 - `uuid-ossp`、`vector`、`pg_trgm`、`pg_search` 等扩展由 `versioned/` 迁移自行创建（000000、000002）；BM25 索引使用中文 Lindera 分词器建在 `embeddings.content` 上；
 - `paradedb/00-init-db.sql` 除扩展外还含一份旧版建表语句，**没有被 compose 或代码引用**。不要把它挂成数据库 initdb 脚本：它先建出的旧表会让 `000000_init` 失败。
 
@@ -114,6 +114,10 @@ migrations/
 | 000140 | 知识冲突扫描、案例与裁决 |
 | 000141 | 冲突证明、议题分组与扫描诊断 |
 | 000142 | 扩展 Agent 审批主体字段宽度以支持嵌入访客身份 |
+| 000143 | Wiki 构建计划、逐页进度表与队列领取代次栅栏 |
+| 000144 | `knowledge_processing_spans` 源文档处理尝试栅栏触发器 |
+| 000145 | `task_pending_ops.dedup_key` 扩展为 `TEXT` 以保留长去重键 |
+| 000146 | Wiki 构建预算计数与文档构建结果快照表 `wiki_ingest_results` |
 
 SQLite 版本号独立演进，不能与 PostgreSQL 数字一一对应：
 
@@ -151,8 +155,10 @@ SQLite 版本号独立演进，不能与 PostgreSQL 数字一一对应：
 | 000054 | 飞书与 Lark 目录分页检查点（对应 PostgreSQL 000139） |
 | 000055 | 知识冲突扫描、案例与裁决（对应 PostgreSQL 000140） |
 | 000056 | 冲突证明、议题分组与扫描诊断（对应 PostgreSQL 000141） |
+| 000057 | Wiki 构建计划、逐页进度表与队列领取代次栅栏（对应 PostgreSQL 000143） |
+| 000058 | Wiki 构建预算计数与文档构建结果快照表（对应 PostgreSQL 000146） |
 
-PostgreSQL 的 000099、000112、000115、000118、000123、000135 没有 SQLite 对应版本。
+PostgreSQL 的 000099、000112、000115、000118、000123、000135、000144、000145 没有 SQLite 对应版本。
 
 基线 schema 与后续增量共同决定新建库和已有库的最终结果；不能只看新增迁移文件名判断 Lite 是否有某张表。
 

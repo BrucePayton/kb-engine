@@ -115,7 +115,11 @@ func ResolveKB(ctx context.Context, request KBRequest, kb *types.KnowledgeBase, 
 		}, nil
 	}
 	if kb.TenantID == request.Caller.TenantID {
-		return grant(types.OrgRoleAdmin)
+		permission, allowed := kb.ResolveSameTenantMemberPermission(ctx, request.Caller)
+		if !allowed || !permission.HasPermission(required) {
+			return nil, ErrForbidden
+		}
+		return grant(permission)
 	}
 	if shares != nil {
 		permissions := NewKBSharePermissions(ctx, shares, request.Caller.TenantID, request.Caller.Role)

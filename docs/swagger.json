@@ -6018,7 +6018,7 @@
         },
         "/initialization/remote/check": {
             "post": {
-                "description": "检查远程API模型连接是否正常",
+                "description": "检查远程 API 模型连接。modelType=VLLM 时发送合成图片，收到完整的非空回复才标记为可用。省略 modelType 时检查聊天模型。",
                 "consumes": [
                     "application/json"
                 ],
@@ -10355,6 +10355,111 @@
                 "x-agent-hint": "Deletes a tag that no document uses. If documents still use it, this fails; take the tag off them with knowledge.set_tags first. Documents are not deleted."
             }
         },
+        "/knowledge-bases/{id}/wiki/build": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "为知识库历史文档触发 Wiki 构建",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Wiki 构建任务已提交",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "Wiki 未启用或模型未配置",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
+        "/knowledge-bases/{id}/wiki/enable": {
+            "post": {
+                "description": "保留现有RAG、分块和模型配置。仅保存配置，不触发历史文档生成；随后调用 /knowledge-bases/{id}/wiki/build。省略 synthesis_model_id 时保留当前值，空字符串回退到知识库摘要模型。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "启用 Wiki 并保存内容生成要求和提取重点",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "两个Prompt和可选生成模型ID",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiEnableRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
         "/knowledge-chat/{session_id}": {
             "post": {
                 "description": "基于知识库的问答（使用LLM总结），支持SSE流式响应",
@@ -11754,6 +11859,70 @@
                 ]
             }
         },
+        "/knowledgebase/{kb_id}/wiki/documents": {
+            "get": {
+                "description": "Source ingestion and Wiki results are reported separately.\nFilter failed to locate recoverable Wiki dead letters.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Wiki"
+                ],
+                "summary": "List source document Wiki results",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Knowledge base ID",
+                        "name": "kb_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "failed",
+                            "partial",
+                            "pending",
+                            "running",
+                            "completed",
+                            "skipped",
+                            "not_started"
+                        ],
+                        "type": "string",
+                        "description": "Wiki status",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page number",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size (1-100)",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiDocumentList"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
         "/knowledgebase/{kb_id}/wiki/folders": {
             "get": {
                 "description": "Retrieve the direct child folders of a parent folder (parent_id empty = root level), each with its page count and a has-children flag for the directory tree.",
@@ -11871,6 +12040,67 @@
                     "target": "knowledge_base.get"
                 },
                 "x-agent-hint": "Creates an empty Wiki folder under parent_id (omit it for the top level)."
+            }
+        },
+        "/knowledgebase/{kb_id}/wiki/folders/import": {
+            "post": {
+                "description": "事务合并目录树，同名同父目录复用，不删除已有目录；最多1000个节点、16层。不启用Wiki，不触发生成。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Wiki"
+                ],
+                "summary": "批量预置 Wiki 目录（支持尚未启用 Wiki 的文档知识库）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库ID",
+                        "name": "kb_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "目录树",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolderImportRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolderImportResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
             }
         },
         "/knowledgebase/{kb_id}/wiki/folders/{folder_id}": {
@@ -12386,6 +12616,12 @@
                     },
                     {
                         "type": "string",
+                        "description": "Source document ID",
+                        "name": "source_ref",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "Full-text search",
                         "name": "query",
                         "in": "query"
@@ -12701,6 +12937,55 @@
                     "target": "knowledge_base.get"
                 },
                 "x-agent-hint": "Use when wiki.lint reports link problems that do not match the page content."
+            }
+        },
+        "/knowledgebase/{kb_id}/wiki/retry": {
+            "post": {
+                "description": "Restores up to 100 failed documents and schedules the existing Wiki worker.\nDuplicate requests reuse pending work. Chunks, indexes, and existing Wiki pages are retained.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Wiki"
+                ],
+                "summary": "Retry failed Wiki operations without reparsing source documents",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Knowledge base ID",
+                        "name": "kb_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Source document IDs",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.WikiRetryRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.WikiRetryResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
             }
         },
         "/knowledgebase/{kb_id}/wiki/revert": {
@@ -23069,6 +23354,7 @@
         },
         "/system/docreader/reconnect": {
             "post": {
+                "description": "重连进程全局 DocReader 解析服务（仅 SystemAdmin JWT 会话可调用，API Key 拒绝）",
                 "consumes": [
                     "application/json"
                 ],
@@ -28033,59 +28319,6 @@
                 }
             }
         },
-        "github_com_Tencent_WeKnora_internal_im.IMChannel": {
-            "type": "object",
-            "properties": {
-                "agent_id": {
-                    "type": "string"
-                },
-                "bot_identity": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "credentials": {
-                    "type": "object"
-                },
-                "deleted_at": {
-                    "$ref": "#/definitions/gorm.DeletedAt"
-                },
-                "enabled": {
-                    "type": "boolean"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "knowledge_base_id": {
-                    "type": "string"
-                },
-                "locale": {
-                    "type": "string"
-                },
-                "mode": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "output_mode": {
-                    "type": "string"
-                },
-                "platform": {
-                    "type": "string"
-                },
-                "session_mode": {
-                    "type": "string"
-                },
-                "tenant_id": {
-                    "type": "integer"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
         "github_com_Tencent_WeKnora_internal_im.IMChannelSummary": {
             "type": "object",
             "properties": {
@@ -28277,6 +28510,13 @@
                     "type": "array",
                     "items": {
                         "type": "string"
+                    }
+                },
+                "alternate_compat": {
+                    "description": "AlternateCompat maps each additional wire protocol to its own compat object.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object"
                     }
                 },
                 "api": {
@@ -33061,6 +33301,14 @@
                     "x-agent": true,
                     "x-agent-response": true
                 },
+                "member_acl": {
+                    "description": "MemberACL enforces optional member-level visibility and admin grants within the workspace.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.KnowledgeBaseMemberACL"
+                        }
+                    ]
+                },
                 "name": {
                     "description": "Name of the knowledge base",
                     "type": "string",
@@ -33268,6 +33516,35 @@
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiConfig"
                         }
                     ]
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.KnowledgeBaseMemberACL": {
+            "type": "object",
+            "properties": {
+                "admin_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "member_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "owner_id": {
+                    "type": "string"
+                },
+                "ownerless": {
+                    "type": "boolean"
+                },
+                "restricted": {
+                    "type": "boolean"
+                },
+                "updated_at": {
+                    "type": "string"
                 }
             }
         },
@@ -33683,7 +33960,7 @@
                     "type": "boolean"
                 },
                 "parser_engine_overrides": {
-                    "description": "ParserEngineOverrides passes key-value configuration to docreader parsers\n(e.g. pdf_force_scanned=true). Merged with workspace-level overrides in the\nparse pipeline; per-upload values take priority on conflict.",
+                    "description": "ParserEngineOverrides passes key-value configuration to docreader parsers\n(e.g. pdf_force_scanned=true). Merged with workspace-level overrides in the\nparse pipeline. Only document processing options are accepted here.",
                     "type": "object",
                     "additionalProperties": {
                         "type": "string"
@@ -39524,6 +39801,85 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.WikiDocument": {
+            "type": "object",
+            "properties": {
+                "fail_count": {
+                    "type": "integer"
+                },
+                "knowledge_id": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "model_calls": {
+                    "type": "integer"
+                },
+                "page_retries": {
+                    "type": "integer"
+                },
+                "pages_done": {
+                    "type": "integer"
+                },
+                "pages_total": {
+                    "type": "integer"
+                },
+                "parse_status": {
+                    "type": "string"
+                },
+                "reported_calls": {
+                    "type": "integer"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "tokens": {
+                    "type": "integer"
+                },
+                "wiki_status": {
+                    "type": "string"
+                },
+                "wiki_updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.WikiDocumentList": {
+            "type": "object",
+            "properties": {
+                "documents": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiDocument"
+                    }
+                },
+                "failed_total": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.WikiEnableRequest": {
+            "type": "object",
+            "required": [
+                "content_instructions",
+                "extraction_instructions"
+            ],
+            "properties": {
+                "content_instructions": {
+                    "type": "string"
+                },
+                "extraction_instructions": {
+                    "type": "string"
+                },
+                "synthesis_model_id": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.WikiExtractionGranularity": {
             "type": "string",
             "enum": [
@@ -39594,6 +39950,38 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.WikiFolderImportRequest": {
+            "type": "object",
+            "required": [
+                "folders"
+            ],
+            "properties": {
+                "folders": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolderTreeNode"
+                    }
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.WikiFolderImportResult": {
+            "type": "object",
+            "properties": {
+                "created_count": {
+                    "type": "integer"
+                },
+                "folders": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolder"
+                    }
+                },
+                "reused_count": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.WikiFolderListResponse": {
             "type": "object",
             "properties": {
@@ -39654,6 +40042,23 @@
                     "type": "integer"
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.WikiFolderTreeNode": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "children": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiFolderTreeNode"
+                    }
+                },
+                "name": {
                     "type": "string"
                 }
             }
@@ -42106,6 +42511,14 @@
                     "x-agent": true,
                     "x-agent-response": true
                 },
+                "member_acl": {
+                    "description": "MemberACL enforces optional member-level visibility and admin grants within the workspace.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.KnowledgeBaseMemberACL"
+                        }
+                    ]
+                },
                 "my_permission": {
                     "description": "MyPermission is the caller's role on a knowledge base shared from\nanother workspace; GET /knowledge-bases/{id} sets it.",
                     "type": "string",
@@ -42950,6 +43363,18 @@
                 "modelName": {
                     "type": "string"
                 },
+                "modelType": {
+                    "description": "ModelType selects the remote connection probe and defaults to KnowledgeQA.",
+                    "enum": [
+                        "KnowledgeQA",
+                        "VLLM"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ModelType"
+                        }
+                    ]
+                },
                 "provider": {
                     "type": "string"
                 },
@@ -43706,6 +44131,18 @@
                 },
                 "modelName": {
                     "type": "string"
+                },
+                "modelType": {
+                    "description": "ModelType selects the remote connection probe and defaults to KnowledgeQA.",
+                    "enum": [
+                        "KnowledgeQA",
+                        "VLLM"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ModelType"
+                        }
+                    ]
                 },
                 "provider": {
                     "type": "string"
@@ -44519,7 +44956,7 @@
             "type": "object",
             "properties": {
                 "data": {
-                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_im.IMChannel"
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_im.IMChannelSummary"
                 }
             }
         },
@@ -44558,6 +44995,9 @@
                     "description": "New summary; omit to keep it, empty clears it.",
                     "type": "string",
                     "x-agent": true
+                },
+                "enable_status": {
+                    "type": "string"
                 },
                 "title": {
                     "description": "New title; omit to keep it.",
@@ -44778,6 +45218,25 @@
                 "message": {
                     "type": "string",
                     "x-agent": true
+                }
+            }
+        },
+        "internal_handler.WikiRetryRequest": {
+            "type": "object",
+            "properties": {
+                "knowledge_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "internal_handler.WikiRetryResponse": {
+            "type": "object",
+            "properties": {
+                "requeued": {
+                    "type": "integer"
                 }
             }
         },

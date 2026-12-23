@@ -213,3 +213,40 @@ func TestWikiWebhookNoOpWhenURLUnset(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, types.ComputeWikiContentSHA256("silent"), created.ContentSHA256)
 }
+
+func TestWikiWebhookEmitsOnDurableProgressCommitUpdate(t *testing.T) {
+	eventCh := make(chan WikiWebhookPayload, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload WikiWebhookPayload
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		eventCh <- payload
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	t.Setenv(wikiWebhookURLEnv, server.URL)
+	t.Setenv(wikiWebhookSecretEnv, "progress-secret")
+
+	repo := newPageProgressTestRepo()
+	old := progressTestPage("source")
+	repo.put(old)
+
+	svc := NewWikiPageService(repo, nil, nil, nil, nil, nil)
+	loaded, err := repo.GetBySlug(context.Background(), "kb-progress", "source")
+	require.NoError(t, err)
+	loaded.Content = "updated body under progress commit"
+
+	updated, err := svc.UpdatePage(progressTestContext(), loaded)
+	require.NoError(t, err)
+	wantSHA := types.ComputeWikiContentSHA256("updated body under progress commit")
+	require.Equal(t, wantSHA, updated.ContentSHA256)
+
+	select {
+	case ev := <-eventCh:
+		require.Equal(t, WikiWebhookEventUpdated, ev.Event)
+		require.Equal(t, "source", ev.Slug)
+		require.Equal(t, wantSHA, ev.ContentSHA256)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for wiki.page.updated webhook on progress-commit path")
+	}
+}

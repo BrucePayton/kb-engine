@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -159,6 +160,9 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 	knowledge, chunk, err := t.resolveTarget(ctx, id)
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: err.Error()}, err
+	}
+	if !knowledge.IsRetrievableAt(time.Now()) {
+		return &types.ToolResult{Success: false, Error: "document is disabled or outside its effective policy window"}, nil
 	}
 
 	var matchers []*regexp.Regexp

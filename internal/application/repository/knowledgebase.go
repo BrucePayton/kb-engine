@@ -19,6 +19,9 @@ type knowledgeBaseRepository struct {
 
 // NewKnowledgeBaseRepository creates a new knowledge base repository
 func NewKnowledgeBaseRepository(db *gorm.DB) interfaces.KnowledgeBaseRepository {
+	if db != nil && db.Migrator().HasTable("knowledge_bases") && !db.Migrator().HasColumn(&types.KnowledgeBase{}, "member_acl") {
+		_ = db.Migrator().AddColumn(&types.KnowledgeBase{}, "MemberACL")
+	}
 	return &knowledgeBaseRepository{db: db}
 }
 

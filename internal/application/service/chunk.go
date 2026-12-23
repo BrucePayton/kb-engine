@@ -505,7 +505,8 @@ func (s *chunkService) UpdateDocumentChunk(
 		return nil, err
 	}
 	imageText := chunk.ChunkType == types.ChunkTypeImageOCR || chunk.ChunkType == types.ChunkTypeImageCaption
-	if chunk.ChunkType != types.ChunkTypeText && !imageText {
+	summaryToggleOnly := chunk.ChunkType == types.ChunkTypeSummary && content == nil && isEnabled != nil
+	if chunk.ChunkType != types.ChunkTypeText && !imageText && !summaryToggleOnly {
 		return nil, fmt.Errorf("only text, image OCR and image caption chunks can be edited")
 	}
 	saveIndexStatus := func() error {
@@ -535,8 +536,13 @@ func (s *chunkService) UpdateDocumentChunk(
 		newEnabled = *isEnabled
 	}
 	if newContent == chunk.Content && newEnabled == chunk.IsEnabled {
+		if isEnabled != nil && !imageText && chunk.ChunkType != types.ChunkTypeSummary {
+			if err := s.syncChildSummaryChunks(ctx, chunk); err != nil {
+				logger.Warnf(ctx, "Failed to synchronize summary children while retrying toggle: %v", err)
+			}
+		}
 		if chunk.IndexStatus == "failed" {
-			if !imageText && chunk.ParentChunkID != "" && chunk.ContentRevision > 0 {
+			if !imageText && chunk.ChunkType != types.ChunkTypeSummary && chunk.ParentChunkID != "" && chunk.ContentRevision > 0 {
 				if err := s.rebuildParentContent(ctx, chunk); err != nil {
 					logger.Warnf(ctx, "Failed to rebuild parent chunk while retrying edit: %v", err)
 					return chunk, nil
@@ -611,7 +617,7 @@ func (s *chunkService) UpdateDocumentChunk(
 		return nil, err
 	}
 
-	if bodyChanged && !imageText && chunk.ParentChunkID != "" {
+	if bodyChanged && !imageText && chunk.ChunkType != types.ChunkTypeSummary && chunk.ParentChunkID != "" {
 		if err := s.rebuildParentContent(ctx, chunk); err != nil {
 			logger.Warnf(ctx, "Failed to rebuild parent chunk after edit: %v", err)
 			chunk.IndexStatus = "failed"
@@ -619,7 +625,7 @@ func (s *chunkService) UpdateDocumentChunk(
 			return chunk, nil
 		}
 	}
-	if !imageText && (bodyChanged || newEnabled != revision.IsEnabled) {
+	if !imageText && chunk.ChunkType != types.ChunkTypeSummary && (bodyChanged || newEnabled != revision.IsEnabled) {
 		if err := s.syncEditedChunkImages(ctx, chunk); err != nil {
 			logger.Warnf(ctx, "Failed to synchronize image children after chunk edit: %v", err)
 			chunk.IndexStatus = "failed"
@@ -627,7 +633,15 @@ func (s *chunkService) UpdateDocumentChunk(
 			return chunk, nil
 		}
 	}
-	if bodyChanged || newEnabled != revision.IsEnabled {
+	if !imageText && chunk.ChunkType != types.ChunkTypeSummary && (isEnabled != nil || newEnabled != revision.IsEnabled) {
+		if err := s.syncChildSummaryChunks(ctx, chunk); err != nil {
+			logger.Warnf(ctx, "Failed to synchronize summary children after chunk edit: %v", err)
+			chunk.IndexStatus = "failed"
+			_ = saveIndexStatus()
+			return chunk, nil
+		}
+	}
+	if chunk.ChunkType != types.ChunkTypeSummary && (bodyChanged || newEnabled != revision.IsEnabled) {
 		knowledge, getErr := s.knowledgeRepo.GetKnowledgeByID(ctx, chunk.TenantID, chunk.KnowledgeID)
 		if getErr == nil {
 			if err := enqueueSummaryRefresh(
@@ -708,6 +722,44 @@ func (s *chunkService) syncEditedChunkImages(ctx context.Context, chunk *types.C
 	return nil
 }
 
+// syncChildSummaryChunks cascades a parent chunk's is_enabled state to all
+// child summary chunks (chunk_type == "summary", knowledge_id == chunk.KnowledgeID,
+// parent_chunk_id == chunk.ID) and synchronizes their retrieval index entries.
+func (s *chunkService) syncChildSummaryChunks(ctx context.Context, chunk *types.Chunk) error {
+	children, err := s.chunkRepository.ListChunkByParentID(ctx, chunk.TenantID, chunk.ID)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		if child == nil || child.ChunkType != types.ChunkTypeSummary || child.KnowledgeID != chunk.KnowledgeID {
+			continue
+		}
+		desiredEnabled := chunk.IsEnabled
+		if child.IsEnabled == desiredEnabled && child.IndexStatus == "ready" {
+			continue
+		}
+		child.IsEnabled = desiredEnabled
+		child.IndexStatus = "processing"
+		child.UpdatedAt = time.Now()
+		if err := s.chunkRepository.UpdateChunkFieldsByIDs(ctx, child.TenantID, []string{child.ID},
+			map[string]interface{}{"is_enabled": child.IsEnabled, "index_status": child.IndexStatus}); err != nil {
+			return err
+		}
+		if err := s.syncEditedChunkIndex(ctx, child); err != nil {
+			child.IndexStatus = "failed"
+			_ = s.chunkRepository.UpdateChunkFieldsByIDs(ctx, child.TenantID, []string{child.ID},
+				map[string]interface{}{"index_status": child.IndexStatus})
+			return err
+		}
+		child.IndexStatus = "ready"
+		if err := s.chunkRepository.UpdateChunkFieldsByIDs(ctx, child.TenantID, []string{child.ID},
+			map[string]interface{}{"index_status": child.IndexStatus}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *chunkService) ListChunkRevisions(ctx context.Context, chunkID string) ([]*types.ChunkRevision, error) {
 	return s.chunkRepository.ListChunkRevisions(ctx, types.MustTenantIDFromContext(ctx), chunkID)
 }
@@ -749,7 +801,7 @@ func (s *chunkService) rebuildParentContent(ctx context.Context, edited *types.C
 	}
 	replacements := make([]replacement, 0)
 	for _, child := range children {
-		if child.ContentRevision == 0 || types.IsImageChildChunkType(child.ChunkType) {
+		if child.ContentRevision == 0 || types.IsImageChildChunkType(child.ChunkType) || child.ChunkType == types.ChunkTypeSummary {
 			continue
 		}
 		start, end := child.StartAt-parent.StartAt, child.EndAt-parent.StartAt
