@@ -145,12 +145,21 @@ func (h *HookMetric) recordFinish(index int) {
 	// retrieved chunk's content against the ground truth passages to determine
 	// which passage it came from.
 	qaPair := h.qaPairMetricList[index].qaPair
+	minPID := 0
+	for _, pid := range qaPair.PIDs {
+		if pid < minPID {
+			minPID = pid
+		}
+	}
 	retrievalIDs := make([]int, 0, len(retrievalSource))
 	seen := make(map[int]struct{})
-	for _, r := range retrievalSource {
-		if r.Content == "" {
+	for rankIdx, r := range retrievalSource {
+		unmatchedSentinel := minPID - 1 - rankIdx
+		if r == nil || r.Content == "" {
+			retrievalIDs = append(retrievalIDs, unmatchedSentinel)
 			continue
 		}
+		matchedPID := unmatchedSentinel
 		for i, passage := range qaPair.Passages {
 			if passage == "" {
 				continue
@@ -159,11 +168,12 @@ func (h *HookMetric) recordFinish(index int) {
 				pid := qaPair.PIDs[i]
 				if _, ok := seen[pid]; !ok {
 					seen[pid] = struct{}{}
-					retrievalIDs = append(retrievalIDs, pid)
+					matchedPID = pid
 				}
 				break
 			}
 		}
+		retrievalIDs = append(retrievalIDs, matchedPID)
 	}
 
 	// Get generated text if available

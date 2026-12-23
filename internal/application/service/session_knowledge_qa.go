@@ -62,7 +62,11 @@ func (s *sessionService) KnowledgeQA(
 	setupCtx, setupSpan := langfuse.GetManager().StartSpan(ctx, langfuse.SpanOptions{
 		Name: "qa.setup",
 		Metadata: map[string]interface{}{
-			"session_id": req.Session.ID,
+			"session_id":           req.Session.ID,
+			"tenant_id":            fmt.Sprintf("%d", req.Session.TenantID),
+			"user_message_id":      req.UserMessageID,
+			"assistant_message_id": req.AssistantMessageID,
+			"qa_mode":              "rag",
 		},
 	})
 	ctx = setupCtx
@@ -116,6 +120,23 @@ func (s *sessionService) KnowledgeQA(
 	if err != nil {
 		return fmt.Errorf("build search targets: %w", err)
 	}
+	resolvedKBIDs := searchTargets.GetAllKnowledgeBaseIDs()
+	if resolvedKBIDs == nil {
+		resolvedKBIDs = []string{}
+	}
+	enrichMeta := map[string]interface{}{
+		"eval_contract_version": "1.0",
+		"tenant_id":             fmt.Sprintf("%d", req.Session.TenantID),
+		"session_id":            req.Session.ID,
+		"user_message_id":       req.UserMessageID,
+		"assistant_message_id":  req.AssistantMessageID,
+		"qa_mode":               "rag",
+		"kb_ids":                resolvedKBIDs,
+	}
+	if chatModelID != "" {
+		enrichMeta["model_id"] = chatModelID
+	}
+	langfuse.EnrichTraceFromContext(ctx, enrichMeta)
 
 	// Create chat management object with session settings
 	logger.Infof(
@@ -177,7 +198,21 @@ func (s *sessionService) KnowledgeQA(
 
 	// Apply custom agent overrides (system prompt, temperature, retrieval params,
 	// rewrite, fallback, FAQ strategy, history turns)
-	s.applyAgentOverridesToChatManage(ctx, req.CustomAgent, chatManage)
+	runtimeAgent := req.CustomAgent
+	var prodPrompt resolvedProductionAgentPrompts
+	if req.EvalPromptRef == nil {
+		prodPrompt = resolveLangfuseProductionAgentPrompts(ctx, req.CustomAgent)
+		if prodPrompt.agent != nil {
+			runtimeAgent = prodPrompt.agent
+		}
+		if len(prodPrompt.traceMeta) > 0 {
+			langfuse.EnrichTraceFromContext(ctx, prodPrompt.traceMeta)
+		}
+	}
+	s.applyAgentOverridesToChatManage(ctx, runtimeAgent, chatManage)
+	if req.EvalPromptRef == nil && prodPrompt.enhancedRecord != nil {
+		chatManage.SummaryConfig.Prompt = prodPrompt.enhancedRecord.Content
+	}
 	applyRequestReasoningEffort(
 		req.ReasoningEffort, &chatManage.SummaryConfig.Thinking, &chatManage.SummaryConfig.ReasoningEffort,
 	)
@@ -186,6 +221,26 @@ func (s *sessionService) KnowledgeQA(
 	// overrides left it empty (issue #1800): the rerank stage otherwise skips
 	// with "empty_model_id" and the answer goes out in raw retrieval order.
 	chatManage.RerankModelID = s.resolveKnowledgeQARerankModel(ctx, chatManage.RerankModelID)
+	if req.EvalPromptRef != nil {
+		resolvedPrompt, err := resolveCIEvalPromptOverride(ctx, req.EvalPromptRef)
+		if err != nil {
+			setupSpan.Finish(nil, nil, err)
+			return err
+		}
+		chatManage.SummaryConfig.Prompt = resolvedPrompt.Content
+		enrichCIEvalPromptTrace(ctx, resolvedPrompt)
+	}
+	if req.EvalRetrievalOverride != nil {
+		if req.EvalRetrievalOverride.RerankThreshold != nil {
+			chatManage.RerankThreshold = *req.EvalRetrievalOverride.RerankThreshold
+		}
+		if req.EvalRetrievalOverride.RerankEnabled != nil && !*req.EvalRetrievalOverride.RerankEnabled {
+			chatManage.RerankModelID = ""
+		}
+	}
+	langfuse.EnrichTraceFromContext(ctx, map[string]interface{}{
+		"eval.prompt_components": buildEvalPromptComponents(req.CustomAgent, runtimeAgent, ""),
+	})
 
 	// An agent may opt out of long-term memory. The preference is per-request
 	// rather than per-user, so it travels in the context that the recall
@@ -762,9 +817,56 @@ func (s *sessionService) KnowledgeQAByEvent(ctx context.Context,
 			spanErr = err.Err
 		}
 		if stageSpan != nil {
-			stageSpan.Finish(map[string]interface{}{
+			stageOut := map[string]interface{}{
 				"duration_ms": stageDuration.Milliseconds(),
-			}, nil, spanErr)
+			}
+			switch eventType {
+			case types.QUERY_UNDERSTAND:
+				stageOut["eval.needs_retrieval"] = chatManage.NeedsRetrieval()
+				stageOut["eval.intent"] = string(chatManage.Intent)
+				stageOut["eval.rewrite_changed"] = strings.TrimSpace(chatManage.RewriteQuery) != "" &&
+					strings.TrimSpace(chatManage.RewriteQuery) != strings.TrimSpace(chatManage.Query)
+			case types.CHUNK_SEARCH, types.CHUNK_SEARCH_PARALLEL:
+				preRerankIDs, _ := langfuse.ExtractOrderedChunkIDs(chatManage.SearchResult)
+				stageOut["chunk_ids"] = preRerankIDs
+				stageOut["eval.retrieval_mode"] = resolveEvalRetrievalMode(chatManage)
+			case types.CHUNK_RERANK:
+				postBoostChunkIDs, _ := langfuse.ExtractOrderedChunkIDs(chatManage.RerankResult)
+				wikiCount := 0
+				for _, r := range chatManage.RerankResult {
+					if r != nil && r.ChunkType == types.ChunkTypeWikiPage {
+						wikiCount++
+					}
+				}
+				stageOut["post_boost_chunk_ids"] = postBoostChunkIDs
+				stageOut["wiki_page_chunk_count"] = wikiCount
+				stageOut["eval.rerank_enabled"] = strings.TrimSpace(chatManage.RerankModelID) != ""
+				stageOut["eval.pre_boost_ids"] = chatManage.PreBoostChunkIDs
+				stageOut["eval.wiki_boost_applied"] = chatManage.WikiBoostApplied
+				stageOut["eval.wiki_displaced_count"] = chatManage.WikiDisplacedCount
+			case types.INTO_CHAT_MESSAGE:
+				finalResults := chatManage.MergeResult
+				if chatManage.FAQPriorityEnabled && len(finalResults) > 0 {
+					var faqs, docs []*types.SearchResult
+					for _, r := range finalResults {
+						if r != nil && r.ChunkType == string(types.ChunkTypeFAQ) {
+							faqs = append(faqs, r)
+						} else if r != nil {
+							docs = append(docs, r)
+						}
+					}
+					if len(faqs) > 0 {
+						finalResults = append(faqs, docs...)
+					}
+				}
+				finalChunkIDs, finalKnowledgeIDs := langfuse.ExtractOrderedChunkIDs(finalResults)
+				stageOut["final_chunk_ids"] = finalChunkIDs
+				stageOut["final_knowledge_ids"] = finalKnowledgeIDs
+				stageOut["final_count"] = len(finalChunkIDs)
+				stageOut["eval.faq_direct_locked"] = chatManage.FAQDirectLocked
+				stageOut["eval.kb_guidance_chars"] = chatManage.GuidanceChars
+			}
+			stageSpan.Finish(stageOut, nil, spanErr)
 		}
 
 		// If the user stopped generation, the context is cancelled. A cancelled

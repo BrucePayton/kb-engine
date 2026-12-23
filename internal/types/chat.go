@@ -28,6 +28,7 @@ type TokenUsage struct {
 	CacheReadTokens  int               `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens int               `json:"cache_write_tokens,omitempty"`
 	CacheMissTokens  int               `json:"cache_miss_tokens,omitempty"`
+	ReasoningTokens  int               `json:"reasoning_tokens,omitempty"`
 	CacheReported    bool              `json:"cache_reported"`
 	CacheStatus      PromptCacheStatus `json:"cache_status,omitempty"`
 	// ContextTokenScale is provider prompt tokens per cl100k-estimated token,

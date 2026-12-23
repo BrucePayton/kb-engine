@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -15,13 +17,21 @@ import (
 // PromptRecord is a registered, system-owned static prompt. Category is
 // local metadata used by the CLI; Langfuse receives name/type/content/tags.
 type PromptRecord struct {
-	Name     string
-	Type     string
-	Content  string
-	Labels   []string
-	Tags     []string
-	Category string
-	Version  int
+	ID                         string
+	ProjectID                  string
+	Name                       string
+	Type                       string
+	Content                    string
+	Labels                     []string
+	Tags                       []string
+	Category                   string
+	Version                    int
+	Digest                     string // content-addressed publication for generation templates
+	CommitMessage              string
+	Config                     map[string]any
+	CreatedAt                  time.Time
+	UpdatedAt                  time.Time
+	SkipDefaultProductionLabel bool
 }
 
 type PromptSyncClient struct {
@@ -37,9 +47,29 @@ func (c *PromptSyncClient) authHeader() string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(c.cfg.PublicKey+":"+c.cfg.SecretKey))
 }
 
+var errPromptNotFound = errors.New("Langfuse prompt version not found")
+
+// Langfuse limits prompt labels to 36 characters. The label is only the
+// lookup key; the fetched content must still match the full SHA-256 digest.
+func promptDigestLabel(digest string) string { return "wk-" + digest[:32] }
+
 func (c *PromptSyncClient) SyncPrompt(ctx context.Context, prompt PromptRecord) error {
 	if !c.cfg.HasCredentials() {
 		return fmt.Errorf("langfuse prompt sync requires public and secret keys")
+	}
+	if prompt.Digest != "" {
+		if prompt.Digest != PromptContentDigest(prompt.Content) {
+			return fmt.Errorf("prompt %q content digest mismatch", prompt.Name)
+		}
+		_, err := c.fetchPromptByDigest(ctx, prompt.Name, prompt.Digest)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, errPromptNotFound) {
+			return fmt.Errorf("check prompt %q before publishing: %w", prompt.Name, err)
+		}
+		prompt.Labels = []string{promptDigestLabel(prompt.Digest)}
+		prompt.Version = 0
 	}
 	if prompt.Type == "" {
 		prompt.Type = "text"
@@ -78,16 +108,25 @@ func (c *PromptSyncClient) SyncPrompt(ctx context.Context, prompt PromptRecord) 
 	return nil
 }
 
-// FetchPrompt is intentionally read-only. The reference mechanism exposes it
-// for inspection; it does not rewrite local Go constants or YAML templates.
+// FetchPrompt is intentionally read-only.
 func (c *PromptSyncClient) FetchPrompt(ctx context.Context, name, label string) (*PromptRecord, error) {
+	return c.fetchPrompt(ctx, name, label, true)
+}
+
+func (c *PromptSyncClient) fetchPrompt(ctx context.Context, name, label string, resolve bool) (*PromptRecord, error) {
 	if !c.cfg.HasCredentials() {
 		return nil, fmt.Errorf("langfuse prompt sync requires public and secret keys")
 	}
 	if label == "" {
 		label = "production"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/public/v2/prompts/%s?label=%s", strings.TrimRight(c.cfg.Host, "/"), name, label), nil)
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		fmt.Sprintf("%s/api/public/v2/prompts/%s?label=%s&resolve=%t",
+			strings.TrimRight(c.cfg.Host, "/"), url.PathEscape(name), url.QueryEscape(label), resolve),
+		nil,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +136,9 @@ func (c *PromptSyncClient) FetchPrompt(ctx context.Context, name, label string) 
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errPromptNotFound
+	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -116,4 +158,15 @@ func (c *PromptSyncClient) FetchPrompt(ctx context.Context, name, label string) 
 		return nil, err
 	}
 	return &PromptRecord{Name: raw.Name, Type: raw.Type, Content: raw.Prompt, Labels: raw.Labels, Tags: raw.Tags, Version: raw.Version}, nil
+}
+
+func (c *PromptSyncClient) fetchPromptByDigest(ctx context.Context, name, digest string) (*PromptRecord, error) {
+	record, err := c.fetchPrompt(ctx, name, promptDigestLabel(digest), false)
+	if err != nil {
+		return nil, err
+	}
+	if record.Name != name || record.Version <= 0 || record.Type != "text" || PromptContentDigest(record.Content) != digest {
+		return nil, fmt.Errorf("Langfuse prompt %q does not match content digest %s", name, digest)
+	}
+	return record, nil
 }

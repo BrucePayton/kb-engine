@@ -1616,7 +1616,7 @@ func (s *agentService) registerTools(
 				config.SearchTargets,
 				rerankModel,
 				s.cfg,
-			).WithContextImages(config.ChatModelSupportsVision)
+			).WithContextImages(config.ChatModelSupportsVision).WithRerankThreshold(config.RerankThreshold)
 		case tools.ToolReadDocument:
 			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets)
 		case tools.ToolListDocuments:

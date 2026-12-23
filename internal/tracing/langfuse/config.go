@@ -12,6 +12,8 @@ package langfuse
 
 import (
 	"fmt"
+	"math"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -43,12 +45,17 @@ type Config struct {
 	QueueSize int
 	// RequestTimeout is the HTTP timeout for a single ingestion batch.
 	RequestTimeout time.Duration
+	// HTTPClient optionally supplies the OTLP transport.
+	HTTPClient *http.Client
 	// Release / Environment are attached to every trace for filtering in the
 	// Langfuse UI (e.g. release="v0.4.2", environment="production").
 	Release     string
 	Environment string
-	// SampleRate (0..1) controls trace sampling. 0 means "use 1.0".
-	SampleRate float64
+	// SampleRate (0..1) controls trace sampling. An unset struct literal (zero
+	// value without LoadConfigFromEnv / WithSampleRate) defaults to 1.0; an
+	// explicit 0 (e.g. LANGFUSE_SAMPLE_RATE=0) disables trace sampling.
+	SampleRate    float64
+	sampleRateSet bool
 	// Debug enables verbose logging of batch send errors.
 	Debug bool
 
@@ -58,6 +65,25 @@ type Config struct {
 	// server. Init registers it with a SimpleSpanProcessor (synchronous
 	// export on span End) when set. Unexported — production never sets it.
 	testExporter sdktrace.SpanExporter
+}
+
+// WithSampleRate returns a copy of c with an explicit sampling ratio in [0, 1],
+// allowing programmatic callers to distinguish an explicit 0 from an omitted
+// SampleRate field in a struct literal.
+func (c Config) WithSampleRate(rate float64) Config {
+	c.SampleRate = rate
+	c.sampleRateSet = true
+	return c
+}
+
+func (c Config) effectiveSampleRate() float64 {
+	if c.sampleRateSet {
+		return c.SampleRate
+	}
+	if c.SampleRate == 0 {
+		return 1.0
+	}
+	return c.SampleRate
 }
 
 // LoadConfigFromEnv builds a Config by reading the LANGFUSE_* environment
@@ -74,6 +100,7 @@ func LoadConfigFromEnv() Config {
 		QueueSize:      2048,
 		RequestTimeout: 10 * time.Second,
 		SampleRate:     1.0,
+		sampleRateSet:  true,
 	}
 
 	if v := strings.TrimSpace(os.Getenv("LANGFUSE_ENABLED")); v != "" {
@@ -106,16 +133,13 @@ func LoadConfigFromEnv() Config {
 		}
 	}
 	if v := strings.TrimSpace(os.Getenv("LANGFUSE_SAMPLE_RATE")); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 && f <= 1 {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && f >= 0 && f <= 1 {
 			cfg.SampleRate = f
+			cfg.sampleRateSet = true
 		}
 	}
 	if v := strings.TrimSpace(os.Getenv("LANGFUSE_DEBUG")); v != "" {
 		cfg.Debug = parseBool(v)
-	}
-
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = 1.0
 	}
 
 	return cfg
@@ -138,6 +162,9 @@ func (c Config) Validate() error {
 	}
 	if c.PublicKey == "" || c.SecretKey == "" {
 		return fmt.Errorf("langfuse: public_key and secret_key are required when enabled")
+	}
+	if math.IsNaN(c.SampleRate) || c.SampleRate < 0 || c.SampleRate > 1 {
+		return fmt.Errorf("langfuse: sample_rate must be within [0, 1], got %v", c.SampleRate)
 	}
 	return nil
 }

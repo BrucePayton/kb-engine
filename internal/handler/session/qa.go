@@ -120,7 +120,9 @@ type qaRequestContext struct {
 	turnLeaseHeld bool
 	// resume continues a suspended run on assistantMessage instead of
 	// starting a turn.
-	resume *types.AgentResume
+	resume                *types.AgentResume
+	evalPromptRef         *types.EvalPromptRef
+	evalRetrievalOverride *types.EvalRetrievalOverride
 }
 
 // buildQARequest converts the qaRequestContext into a types.QARequest for service invocation.
@@ -165,9 +167,11 @@ func (rc *qaRequestContext) buildQARequest() *types.QARequest {
 		TurnLeaseHeld:       rc.turnLeaseHeld,
 		// Only a caller that can answer the prompt later may leave the run
 		// suspended; an API-key caller would get a turn with no answer.
-		Suspendable: interactive,
-		Mode:        mode,
-		Resume:      rc.resume,
+		Suspendable:           interactive,
+		Mode:                  mode,
+		Resume:                rc.resume,
+		EvalPromptRef:         rc.evalPromptRef,
+		EvalRetrievalOverride: rc.evalRetrievalOverride,
 	}
 	if rc.steerSink != nil {
 		req.SteerSink = rc.steerSink
@@ -502,6 +506,28 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 
 	executionContext.LocalBrowserEnabled = request.LocalBrowserEnabled
 
+	var evalPromptRef *types.EvalPromptRef
+	var evalRetrievalOverride *types.EvalRetrievalOverride
+	if langfuse.IsAuthorizedCIEvalRequest(c) {
+		if request.EvalPromptRef != nil {
+			trimmedName := strings.TrimSpace(request.EvalPromptRef.Name)
+			if trimmedName == "" || len(trimmedName) > 255 || strings.Contains(trimmedName, "..") || request.EvalPromptRef.Version <= 0 {
+				return nil, nil, errors.NewBadRequestError("invalid eval_prompt_ref: requires valid prompt name and version > 0")
+			}
+			evalPromptRef = &types.EvalPromptRef{
+				Name:    trimmedName,
+				Version: request.EvalPromptRef.Version,
+			}
+		}
+		if request.EvalRetrievalOverride != nil {
+			overrideCopy := *request.EvalRetrievalOverride
+			if overrideCopy.RerankThreshold != nil && (*overrideCopy.RerankThreshold < 0 || *overrideCopy.RerankThreshold > 1) {
+				return nil, nil, errors.NewBadRequestError("invalid eval_retrieval_override: rerank_threshold must be in [0, 1]")
+			}
+			evalRetrievalOverride = &overrideCopy
+		}
+	}
+
 	// Build request context
 	reqCtx := &qaRequestContext{
 		ctx:         ctx,
@@ -549,6 +575,8 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		reqAgentEnabled:       request.AgentEnabled,
 		reqAgentID:            request.AgentID,
 		resourceRewriter:      resourceRewriter,
+		evalPromptRef:         evalPromptRef,
+		evalRetrievalOverride: evalRetrievalOverride,
 	}
 
 	return reqCtx, &request, nil
@@ -1512,6 +1540,47 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 		return
 	}
 
+	qaModeLabel := "rag"
+	if mode == qaModeAgent {
+		qaModeLabel = "agent"
+	}
+	channelLabel := strings.TrimSpace(reqCtx.channel)
+	if channelLabel == "" {
+		channelLabel = "web"
+	}
+	kbIDsForTrace := reqCtx.knowledgeBaseIDs
+	if kbIDsForTrace == nil {
+		kbIDsForTrace = []string{}
+	}
+	traceMeta := map[string]interface{}{
+		"eval_contract_version": "1.0",
+		"tenant_id":             strconv.FormatUint(reqCtx.session.TenantID, 10),
+		"session_id":            sessionID,
+		"request_id":            reqCtx.requestID,
+		"user_message_id":       reqCtx.userMessageID,
+		"assistant_message_id":  reqCtx.assistantMessage.ID,
+		"qa_mode":               qaModeLabel,
+		"channel":               channelLabel,
+		"kb_ids":                kbIDsForTrace,
+		"is_fallback":           false,
+	}
+	if reqCtx.customAgent != nil && reqCtx.customAgent.ID != "" {
+		traceMeta["agent_id"] = reqCtx.customAgent.ID
+	}
+	if reqCtx.summaryModelID != "" {
+		traceMeta["model_id"] = reqCtx.summaryModelID
+	}
+	langfuse.EnrichTraceFromContext(ctx, traceMeta, "qa", qaModeLabel, channelLabel)
+	if langfuse.IsTraceRecording(ctx) {
+		agentIDForTrace := ""
+		if reqCtx.customAgent != nil {
+			agentIDForTrace = reqCtx.customAgent.ID
+		}
+		langfuse.SetTraceInputFromContext(ctx, langfuse.BuildQAInput(
+			reqCtx.query, qaModeLabel, channelLabel, kbIDsForTrace, agentIDForTrace,
+		))
+	}
+
 	if mode == qaModeNormal {
 		logger.Infof(ctx, "Using knowledge bases: %v", reqCtx.knowledgeBaseIDs)
 	} else {
@@ -2347,6 +2416,27 @@ func (h *Handler) completeAssistantMessage(
 	if err := h.messageService.UpdateMessage(ctx, assistantMessage); err != nil {
 		logger.Errorf(ctx, "Failed to persist assistant message %s: %v", assistantMessage.ID, err)
 		return err
+	}
+	finishMeta := map[string]interface{}{
+		"assistant_message_id": assistantMessage.ID,
+		"is_fallback":          assistantMessage.IsFallback,
+	}
+	if userMessageID != "" {
+		finishMeta["user_message_id"] = userMessageID
+	}
+	if assistantMessage.ModelID != "" {
+		finishMeta["model_id"] = assistantMessage.ModelID
+	}
+	if assistantMessage.AgentID != "" {
+		finishMeta["agent_id"] = assistantMessage.AgentID
+	}
+	langfuse.EnrichTraceFromContext(ctx, finishMeta)
+	if langfuse.IsTraceRecording(ctx) {
+		langfuse.SetTraceOutputFromContext(ctx, langfuse.BuildQAOutput(
+			assistantMessage.Content,
+			langfuse.ReferencesFromSearchResults(assistantMessage.KnowledgeReferences),
+			assistantMessage.IsFallback,
+		))
 	}
 	h.ackBackgroundNotices(ctx, assistantMessage)
 

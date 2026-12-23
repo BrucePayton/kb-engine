@@ -4,14 +4,14 @@
 
 ## 工作区和并行协作
 
-1. 默认开发与交付分支为 `dev_bruce`。按用户指定的目标分支工作。只读分析直接查看现有工作区，修改任务从更新后的远端基线创建单独 worktree 和任务分支。
+1. 默认开发与交付分支为 `release/productization-v1`。按用户指定的目标分支工作。只读分析直接查看现有工作区，修改任务从更新后的远端基线创建单独 worktree 和任务分支。
 
    ```bash
    git status --short --branch
-   git fetch origin dev_bruce
+   git fetch origin release/productization-v1
    task_name=retrieval-contract
    task_dir=$(mktemp -d "${TMPDIR:-/tmp}/kbengine-agent.XXXXXX")
-   git worktree add -b "wt/$task_name" "$task_dir/worktree" origin/dev_bruce
+   git worktree add --no-track -b "wt/$task_name" "$task_dir/worktree" origin/release/productization-v1
    ```
 
    每个任务使用简短、唯一的英文短横线任务名。

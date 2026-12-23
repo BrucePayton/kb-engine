@@ -40,6 +40,26 @@ func traceFromCtx(ctx context.Context) (*Trace, bool) {
 	return t, ok && t != nil
 }
 
+type batchExportKey struct{}
+
+// WithBatchExport sends spans created in ctx through the background queue.
+func WithBatchExport(ctx context.Context) context.Context {
+	if batchExport(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, batchExportKey{}, true)
+}
+
+func batchExport(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	if t, ok := traceFromCtx(ctx); ok && t.batchExport {
+		return true
+	}
+	return ctx.Value(batchExportKey{}) == true
+}
+
 // TraceFromContext is the public accessor used by HTTP middlewares and
 // handlers that want to set the trace input/output on the active trace.
 func TraceFromContext(ctx context.Context) (*Trace, bool) {
@@ -79,7 +99,7 @@ func AttachTraceparent(ctx context.Context, traceparent string) context.Context 
 	}
 	ctx = propagator.Extract(ctx, propagation.MapCarrier{"traceparent": traceparent})
 	if sc := oteltrace.SpanContextFromContext(ctx); sc.IsValid() {
-		ctx = withTrace(ctx, &Trace{ID: sc.TraceID().String(), manager: mgr})
+		ctx = withTrace(ctx, &Trace{ID: sc.TraceID().String(), manager: mgr, batchExport: batchExport(ctx)})
 	}
 	return ctx
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/embedpolicy"
 	"github.com/Tencent/WeKnora/internal/handler"
 	"github.com/Tencent/WeKnora/internal/middleware"
+	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
@@ -256,8 +257,8 @@ func RegisterEmbedPublicRoutes(
 		embed.GET("/sessions", embedHandler.ListEmbedSessions)
 		embed.POST("/sessions", embedHandler.CreateEmbedSession)
 		embed.DELETE("/sessions/:session_id", embedHandler.EmbedDeleteSession)
-		embed.POST("/knowledge-chat/:session_id", embedHandler.EmbedKnowledgeChat)
-		embed.POST("/agent-chat/:session_id", embedHandler.EmbedAgentChat)
+		embed.POST("/knowledge-chat/:session_id", langfuse.GinMiddleware(), embedHandler.EmbedKnowledgeChat)
+		embed.POST("/agent-chat/:session_id", langfuse.GinMiddleware(), embedHandler.EmbedAgentChat)
 		embed.GET("/messages/:session_id/load", embedHandler.EmbedLoadMessages)
 		embed.POST("/sessions/:session_id/stop", embedHandler.EmbedStopSession)
 		embed.GET("/sessions/:session_id/messages/:message_id/suggestions", embedHandler.EmbedGetMessageSuggestions)

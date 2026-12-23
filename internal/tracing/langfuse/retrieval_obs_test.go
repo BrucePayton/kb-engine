@@ -2,9 +2,11 @@ package langfuse
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSummarizeRetrieveOutput_countsAndPreviews(t *testing.T) {
@@ -106,5 +108,54 @@ func TestRetrievalPreviewsPreserveImageSourceAndRawVectorScore(t *testing.T) {
 	groupHit := groups[0]["top_hits"].([]map[string]interface{})[0]
 	if groupHit["source_type"] != types.ImageSourceType || groupHit["vector_score"] != "0.2688" {
 		t.Fatalf("per-retriever image identity/raw score lost: %#v", groupHit)
+	}
+}
+
+func TestRetrievalSummaries_RankedIDsAndPreviewLimits(t *testing.T) {
+	for _, count := range []int{40, 240} {
+		t.Run(fmt.Sprintf("%d_hits", count), func(t *testing.T) {
+			content := strings.Repeat("测", 160) + "outside preview"
+			knowledgeIDs := []string{"doc-z", "doc-a", "doc-m"}
+			wantChunks := make([]string, min(count, 200))
+			search := make([]*types.SearchResult, 0, count+1)
+			retrieve := []*types.RetrieveResult{
+				{RetrieverType: types.VectorRetrieverType},
+				{RetrieverType: types.KeywordsRetrieverType},
+			}
+			for rank := count - 1; rank >= 0; rank-- {
+				id := fmt.Sprintf("chunk-%03d", rank)
+				doc := knowledgeIDs[rank%len(knowledgeIDs)]
+				score := float64(count-rank) / float64(count)
+				search = append(search, &types.SearchResult{ID: id, KnowledgeID: doc, Content: content, Score: score})
+				group := retrieve[rank%len(retrieve)]
+				group.Results = append(group.Results, &types.IndexWithScore{ChunkID: id, KnowledgeID: doc, Content: content, Score: score})
+				if rank < len(wantChunks) {
+					wantChunks[rank] = id
+				}
+			}
+			// A lower-scored duplicate is encountered before the genuine hit in the input.
+			search = append([]*types.SearchResult{{ID: "chunk-000", KnowledgeID: "doc-z", Content: content, Score: 0}}, search...)
+			retrieve[1].Results = append(retrieve[1].Results, &types.IndexWithScore{ChunkID: "chunk-000", KnowledgeID: "doc-z", Content: content})
+			for _, summary := range []struct {
+				name string
+				run  func() map[string]interface{}
+			}{
+				{"search", func() map[string]interface{} { return SummarizeSearchResults(search, 0) }},
+				{"retrieve", func() map[string]interface{} { return SummarizeRetrieveOutput(retrieve) }},
+			} {
+				t.Run(summary.name, func(t *testing.T) {
+					out := summary.run()
+					hits := out["top_hits"].([]map[string]interface{})
+					require.Len(t, hits, 25)
+					require.Equal(t, "chunk-000", hits[0]["chunk_id"])
+					for i, hit := range hits {
+						require.Equal(t, i+1, hit["rank"])
+						require.Equal(t, strings.Repeat("测", 160)+"...", hit["preview"])
+					}
+					require.Equal(t, wantChunks, out["chunk_ids"])
+					require.Equal(t, knowledgeIDs, out["knowledge_ids"])
+				})
+			}
+		})
 	}
 }

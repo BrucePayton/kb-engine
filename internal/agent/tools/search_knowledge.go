@@ -121,7 +121,8 @@ type SearchKnowledgeTool struct {
 	patternFilter *regexp.Regexp
 	// contextImages attaches the images of results found by an image's own
 	// vector, for a model that can see them; see WithContextImages.
-	contextImages bool
+	contextImages           bool
+	rerankThresholdOverride *float64
 }
 
 // WithContextImages attaches to the result the images of the results that
@@ -131,6 +132,13 @@ type SearchKnowledgeTool struct {
 // carry captions.
 func (t *SearchKnowledgeTool) WithContextImages(enabled bool) *SearchKnowledgeTool {
 	t.contextImages = enabled
+	return t
+}
+
+// WithRerankThreshold overrides the rerank score threshold for a single run
+// (used by authorized ci-eval stateless retrieval overrides).
+func (t *SearchKnowledgeTool) WithRerankThreshold(threshold *float64) *SearchKnowledgeTool {
+	t.rerankThresholdOverride = threshold
 	return t
 }
 
@@ -907,6 +915,9 @@ func faqMetadataFromResult(result *types.SearchResult) (*types.FAQChunkMetadata,
 }
 
 func (t *SearchKnowledgeTool) rerankThreshold() float64 {
+	if t.rerankThresholdOverride != nil {
+		return *t.rerankThresholdOverride
+	}
 	if t.config != nil && t.config.Conversation != nil && t.config.Conversation.RerankThreshold > 0 {
 		return t.config.Conversation.RerankThreshold
 	}
